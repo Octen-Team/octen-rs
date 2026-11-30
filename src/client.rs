@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -54,8 +55,7 @@ impl Client {
         }
     }
 
-    /// Validates and posts `params`, then decodes the successful envelope into `R`, returning the
-    /// raw body and the `x-request-id` header too. The attempt timeout is the call's, else the client's, else `default_timeout`.
+    /// Validates and posts `params` to `path` (one segment, such as `/search`); see [`Client::request`].
     pub(crate) async fn post<P: Params, R: DeserializeOwned>(
         &self,
         path: &str,
@@ -63,25 +63,65 @@ impl Client {
         opts: Option<&RequestOptions>,
         default_timeout: Duration,
     ) -> Result<(R, bytes::Bytes, Option<String>), Error> {
-        params.validate()?;
+        let segment = path.trim_start_matches('/');
+        self.request(
+            Method::POST,
+            &[segment],
+            &[],
+            Some(params),
+            true,
+            opts,
+            default_timeout,
+        )
+        .await
+    }
+
+    /// Validates and sends `body` as JSON (none when `None`) to the escaped `path_segments` with
+    /// `query`, then decodes the successful envelope into `R`, returning the raw body and the
+    /// `x-request-id` header too. The attempt timeout is the call's, else the client's, else `default_timeout`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn request<P: Params, R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path_segments: &[&str],
+        query: &[(&str, String)],
+        body: Option<&P>,
+        idempotent: bool,
+        opts: Option<&RequestOptions>,
+        default_timeout: Duration,
+    ) -> Result<(R, bytes::Bytes, Option<String>), Error> {
+        if let Some(params) = body {
+            params.validate()?;
+        }
         if let Some(o) = opts {
             o.check()?;
         }
-        let body = serde_json::to_vec(params).map_err(|e| {
-            Error::validation(
-                "params",
-                format!("The params cannot be encoded as JSON: {e}"),
-            )
-        })?;
+        let body = body
+            .map(|params| {
+                serde_json::to_vec(params).map_err(|e| {
+                    Error::validation(
+                        "params",
+                        format!("The params cannot be encoded as JSON: {e}"),
+                    )
+                })
+            })
+            .transpose()?;
         let timeout = opts
             .and_then(|o| o.timeout)
             .or(self.inner.timeout)
             .unwrap_or(default_timeout);
         let extra = opts.map(|o| o.headers.as_slice()).unwrap_or_default();
-        let ok = self
-            .inner
-            .transport
-            .post(path, body.into(), timeout, extra)
+        let transport = &self.inner.transport;
+        let url = transport.url(path_segments, query)?;
+        let ok = transport
+            .send(
+                method,
+                url,
+                body.map(Into::into),
+                idempotent,
+                timeout,
+                extra,
+            )
             .await?;
         match serde_json::from_slice::<R>(strip_bom(&ok.body)) {
             Ok(r) => {

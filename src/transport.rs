@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
+use reqwest::{Method, Url};
 
 use crate::envelope::{judge, redirect_message};
 use crate::error::Error;
@@ -74,7 +75,6 @@ impl Transport {
         #[cfg(test)] hooks: Hooks,
     ) -> Result<Self, Error> {
         let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
         merge_headers(&mut headers, extra, "header")?;
@@ -97,12 +97,31 @@ impl Transport {
         })
     }
 
-    /// Posts `body` as JSON, retrying as the retry rules allow, and returns a successful envelope.
-    /// The body bytes are shared, so every attempt sends exactly the same request.
-    pub(crate) async fn post(
+    /// The base URL followed by `segments`, each escaped as one path segment, and `query`.
+    pub(crate) fn url(&self, segments: &[&str], query: &[(&str, String)]) -> Result<Url, Error> {
+        let bad = || Error::validation("base_url", "base_url must be an absolute http(s) URL.");
+        let mut url = Url::parse(&self.base_url).map_err(|_| bad())?;
+        url.path_segments_mut()
+            .map_err(|_| bad())?
+            .pop_if_empty()
+            .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut()
+                .extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
+        }
+        Ok(url)
+    }
+
+    /// Sends the request, with `body` as JSON when there is one, retrying as the retry rules allow,
+    /// and returns a successful envelope. The body bytes are shared, so every attempt sends exactly
+    /// the same request. A request that is not idempotent may already have taken effect after any
+    /// status or a lost response, so it is retried only on 429 and on a failure to connect.
+    pub(crate) async fn send(
         &self,
-        path: &str,
-        body: Bytes,
+        method: Method,
+        url: Url,
+        body: Option<Bytes>,
+        idempotent: bool,
         timeout: Duration,
         extra: &[(String, String)],
     ) -> Result<Success, Error> {
@@ -110,8 +129,10 @@ impl Transport {
         if let Some(t) = &self.hooks.timeouts {
             t.lock().unwrap().push(timeout);
         }
-        let url = format!("{}/{}", self.base_url, path.trim_start_matches('/'));
         let mut headers = self.headers.clone();
+        if body.is_some() && !headers.contains_key(CONTENT_TYPE) {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        }
         merge_headers(&mut headers, extra, "headers")?;
         let key = self.headers.get("x-api-key").cloned();
         if let Some(key) = key {
@@ -120,47 +141,49 @@ impl Transport {
 
         let mut attempt: u32 = 1;
         loop {
-            let (err, status, retry_after, retryable) =
-                match self.attempt(&url, &headers, body.clone(), timeout).await {
-                    Attempt::Response {
-                        status,
-                        headers,
-                        body,
-                    } => match judge(status, &headers, &body) {
-                        Ok(()) => return Ok(Success { headers, body }),
-                        Err(mut e) => {
-                            if (300..400).contains(&status) {
-                                e.message = redirect_message(status, &headers);
-                                return Err(Error::Api(e));
-                            }
-                            let after = headers
-                                .get("retry-after")
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|v| parse_retry_after(v, SystemTime::now()));
-                            (
-                                Error::Api(e),
-                                Some(status),
-                                after,
-                                is_retryable_status(status),
-                            )
+            let (err, status, retry_after, retryable) = match self
+                .attempt(&method, &url, &headers, body.clone(), timeout)
+                .await
+            {
+                Attempt::Response {
+                    status,
+                    headers,
+                    body,
+                } => match judge(status, &headers, &body) {
+                    Ok(()) => return Ok(Success { headers, body }),
+                    Err(mut e) => {
+                        if (300..400).contains(&status) {
+                            e.message = redirect_message(status, &headers);
+                            return Err(Error::Api(e));
                         }
-                    },
-                    Attempt::Timeout => return Err(Error::Timeout { timeout }),
-                    // Only a failure to connect is known not to have reached the server.
-                    Attempt::Network { source } => {
-                        // A timeout of the HTTP client itself, even while connecting, is final like the SDK's own.
-                        let pre_send =
-                            retryable_network_error(source.is_connect(), source.is_timeout());
+                        let after = headers
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| parse_retry_after(v, SystemTime::now()));
                         (
-                            Error::Connection {
-                                source: Box::new(source),
-                            },
-                            None,
-                            None,
-                            pre_send,
+                            Error::Api(e),
+                            Some(status),
+                            after,
+                            is_retryable_status(status) && (idempotent || status == 429),
                         )
                     }
-                };
+                },
+                Attempt::Timeout => return Err(Error::Timeout { timeout }),
+                // Only a failure to connect is known not to have reached the server.
+                Attempt::Network { source } => {
+                    // A timeout of the HTTP client itself, even while connecting, is final like the SDK's own.
+                    let pre_send =
+                        retryable_network_error(source.is_connect(), source.is_timeout());
+                    (
+                        Error::Connection {
+                            source: Box::new(source),
+                        },
+                        None,
+                        None,
+                        pre_send,
+                    )
+                }
+            };
             if !retryable || attempt > self.max_retries {
                 return Err(err);
             }
@@ -175,19 +198,21 @@ impl Transport {
     /// One request; the timeout covers sending it and reading the whole body.
     async fn attempt(
         &self,
-        url: &str,
+        method: &Method,
+        url: &Url,
         headers: &HeaderMap,
-        body: Bytes,
+        body: Option<Bytes>,
         timeout: Duration,
     ) -> Attempt {
         let send = async {
-            let resp = self
+            let mut request = self
                 .http
-                .post(url)
-                .headers(headers.clone())
-                .body(body)
-                .send()
-                .await?;
+                .request(method.clone(), url.clone())
+                .headers(headers.clone());
+            if let Some(body) = body {
+                request = request.body(body);
+            }
+            let resp = request.send().await?;
             let status = resp.status().as_u16();
             let headers = resp.headers().clone();
             let body = resp.bytes().await?;

@@ -625,3 +625,277 @@ async fn custom_http_client_does_not_follow_redirects() {
         "the key reached the redirect target"
     );
 }
+
+async fn req(
+    c: &Client,
+    m: reqwest::Method,
+    segments: &[&str],
+    query: &[(&str, String)],
+    body: Option<&Query>,
+    idempotent: bool,
+) -> Result<Reply, Error> {
+    c.request::<Query, Reply>(
+        m,
+        segments,
+        query,
+        body,
+        idempotent,
+        None,
+        Duration::from_secs(30),
+    )
+    .await
+    .map(|(r, _, _)| r)
+}
+
+type Write = (reqwest::Method, &'static [&'static str], bool);
+
+// The Monitor writes: create, update, delete and trigger.
+const WRITES: [Write; 4] = [
+    (reqwest::Method::POST, &["monitors"], true),
+    (reqwest::Method::PATCH, &["monitors", "mon_1"], true),
+    (reqwest::Method::DELETE, &["monitors", "mon_1"], false),
+    (
+        reqwest::Method::POST,
+        &["monitors", "mon_1", "trigger"],
+        false,
+    ),
+];
+
+// R1: the API has no idempotency key, so a write that may have reached the server is never repeated.
+#[tokio::test]
+async fn monitor_retry_writes_not_retried_on_5xx() {
+    for (m, segments, with_body) in WRITES {
+        let server = MockServer::start().await;
+        Mock::given(method(m.as_str()))
+            .respond_with(sequence(vec![
+                json(500, r#"{"msg":"oops"}"#),
+                json(200, OK),
+            ]))
+            .mount(&server)
+            .await;
+        let h = harness(&server.uri(), |b| b);
+        let body = with_body.then(q);
+        let e = req(&h.client, m.clone(), segments, &[], body.as_ref(), false)
+            .await
+            .unwrap_err();
+        assert!(e.as_api().is_some_and(|a| a.status == 500), "{m} {e:?}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1, "{m}");
+        assert!(h.waits.lock().unwrap().is_empty());
+    }
+}
+
+// R2
+#[tokio::test]
+async fn monitor_retry_write_not_retried_on_408() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sequence(vec![json(408, "{}"), json(200, OK)]))
+        .mount(&server)
+        .await;
+    let h = harness(&server.uri(), |b| b);
+    let e = req(
+        &h.client,
+        reqwest::Method::POST,
+        &["monitors"],
+        &[],
+        Some(&q()),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(e.as_api().is_some_and(|a| a.status == 408), "{e:?}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+// R3
+#[tokio::test]
+async fn monitor_retry_write_retried_on_429() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sequence(vec![
+            json(429, "{}").insert_header("retry-after", "0"),
+            json(200, OK),
+        ]))
+        .mount(&server)
+        .await;
+    let h = harness(&server.uri(), |b| b);
+    req(
+        &h.client,
+        reqwest::Method::POST,
+        &["monitors"],
+        &[],
+        Some(&q()),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+// R4: a refused connection never reached the server, so even a write is retried.
+#[tokio::test]
+async fn monitor_retry_write_retried_before_send() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let h = harness(&format!("http://127.0.0.1:{port}"), |b| b.max_retries(2));
+    let r = req(
+        &h.client,
+        reqwest::Method::POST,
+        &["monitors"],
+        &[],
+        Some(&q()),
+        false,
+    )
+    .await;
+    assert!(matches!(r, Err(Error::Connection { .. })), "{r:?}");
+    assert_eq!(h.waits.lock().unwrap().len(), 2);
+}
+
+// R5
+#[tokio::test]
+async fn monitor_retry_write_timeout_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(json(200, OK).set_delay(Duration::from_millis(500)))
+        .mount(&server)
+        .await;
+    let h = harness(&server.uri(), |b| b.timeout(Duration::from_millis(100)));
+    let r = req(
+        &h.client,
+        reqwest::Method::POST,
+        &["monitors"],
+        &[],
+        Some(&q()),
+        false,
+    )
+    .await;
+    assert!(matches!(r, Err(Error::Timeout { .. })), "{r:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+// R6: reads keep the usual rules.
+#[tokio::test]
+async fn monitor_retry_read_retried_on_5xx() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(sequence(vec![json(500, "{}"), json(200, OK)]))
+        .mount(&server)
+        .await;
+    let h = harness(&server.uri(), |b| b);
+    req(
+        &h.client,
+        reqwest::Method::GET,
+        &["monitors", "mon_1"],
+        &[],
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn monitor_request_shapes() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(json(200, OK))
+        .mount(&server)
+        .await;
+    let h = harness(&format!("{}/", server.uri()), |b| b);
+    let query = [("status", "active".to_owned()), ("limit", "5".to_owned())];
+    req(
+        &h.client,
+        reqwest::Method::GET,
+        &["monitors"],
+        &query,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    req(
+        &h.client,
+        reqwest::Method::DELETE,
+        &["monitors", "a/../b?x#y z"],
+        &[],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    req(
+        &h.client,
+        reqwest::Method::POST,
+        &["monitors", "m", "trigger"],
+        &[],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    req(
+        &h.client,
+        reqwest::Method::PATCH,
+        &["monitors", "m"],
+        &[],
+        Some(&q()),
+        false,
+    )
+    .await
+    .unwrap();
+    let seen: Vec<(String, String, String, Option<String>)> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r.method.to_string(),
+                format!(
+                    "{}{}",
+                    r.url.path(),
+                    r.url.query().map(|q| format!("?{q}")).unwrap_or_default()
+                ),
+                String::from_utf8_lossy(&r.body).into_owned(),
+                r.headers
+                    .get("content-type")
+                    .map(|v| v.to_str().unwrap().to_owned()),
+            )
+        })
+        .collect();
+    let json_type = Some("application/json".to_owned());
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "GET".into(),
+                "/monitors?status=active&limit=5".into(),
+                String::new(),
+                None
+            ),
+            (
+                "DELETE".into(),
+                "/monitors/a%2F..%2Fb%3Fx%23y%20z".into(),
+                String::new(),
+                None
+            ),
+            (
+                "POST".into(),
+                "/monitors/m/trigger".into(),
+                String::new(),
+                None
+            ),
+            (
+                "PATCH".into(),
+                "/monitors/m".into(),
+                r#"{"query":"q"}"#.into(),
+                json_type
+            ),
+        ]
+    );
+}
