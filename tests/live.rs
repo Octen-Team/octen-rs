@@ -668,10 +668,24 @@ async fn monitor_lifecycle(
         .await
         .map_err(e)?
         .data
-        .unwrap_or_default();
+        .ok_or("the update returned no data")?;
     ensure!(
-        removed.webhook.is_none() && removed.condition.is_none(),
+        removed.monitor_id.as_deref() == Some(id.as_str())
+            && removed.webhook.is_none()
+            && removed.condition.is_none(),
         "webhook and condition not removed"
+    );
+    // Read back, so an update that answered without applying the change can't pass.
+    let after = c
+        .monitors()
+        .get(&id)
+        .await
+        .map_err(e)?
+        .data
+        .ok_or("get returned no data")?;
+    ensure!(
+        after.webhook.is_none() && after.condition.is_none(),
+        "get still shows a webhook or condition"
     );
 
     let manual_run = match c.monitors().trigger(&id).await {
