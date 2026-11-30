@@ -19,6 +19,7 @@ mod search;
 mod transport;
 mod types;
 mod video_search;
+pub mod webhook;
 
 pub use business_search::*;
 pub use client::Client;

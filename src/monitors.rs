@@ -65,7 +65,7 @@ impl<T: Serialize> Serialize for Patch<T> {
 pub struct WebhookSecret(String);
 
 impl WebhookSecret {
-    /// The secret itself, to store or to pass to `webhook::verify`.
+    /// The secret itself, to store or to pass to [`webhook::verify`](crate::webhook::verify).
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -1254,7 +1254,7 @@ response_struct! {
 }
 
 response_struct! {
-    /// The JSON body of a Monitor webhook delivery; decode it after `webhook::verify` succeeds.
+    /// The JSON body of a Monitor webhook delivery; decode it after [`webhook::verify`](crate::webhook::verify) succeeds.
     MonitorWebhookPayload {
         /// Always `monitor.run.completed`.
         event_type: String,
