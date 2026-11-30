@@ -9,6 +9,8 @@
 - Monitor writes (`create`, `update`, `delete`, `trigger`) are retried only on HTTP 429 or a failure to connect, because the API has no idempotency key. The other endpoints keep their retry policy.
 - A webhook secret is a `WebhookSecret` whose `Debug` output is masked, and the `Debug` output of every `Response`, and of `Error::Decode`, now shows the size of the raw body instead of its bytes; the bytes stay in `raw_json()` and in the `body` field.
 - GET and DELETE requests, and a POST without a body, are sent without a body or `Content-Type`.
+- `ApiError` masks webhook signing secrets (`octen_whsec_…`) in its `message` and `body`, so an error built from a create or update response that could not be used does not carry the secret into logs.
+- A URL with an empty host part, such as `https:///example.com`, is rejected locally: the URL parser would repair it, but the string sent is the one given.
 - The weekly drift check also covers the Monitor operations and their query parameters. `testdata/openapi.json` is the live spec of 2026-11-30.
 
 ## 0.1.0

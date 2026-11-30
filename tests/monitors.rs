@@ -465,6 +465,22 @@ async fn v_create_validation() {
             page(vec!["https://exa\tmple.com/x".into()]),
             "page.urls[0]",
         ),
+        // The URL parser repairs an empty authority to example.com, but the raw string is what is sent.
+        (
+            "V6 empty authority",
+            page(vec!["https:///example.com/x".into()]),
+            "page.urls[0]",
+        ),
+        (
+            "V12 empty authority",
+            MonitorCreateParams {
+                webhook: Some(MonitorWebhookParams {
+                    url: "https:///a.com/h".into(),
+                }),
+                ..topic()
+            },
+            "webhook.url",
+        ),
         (
             "V7 items",
             MonitorCreateParams {
@@ -876,5 +892,41 @@ async fn decode_error_debug_hides_the_body() {
     match err {
         Error::Decode { body: raw, .. } => assert_eq!(raw, body.as_bytes()),
         other => panic!("{other:?}"),
+    }
+}
+
+// Other API errors carry the body too: a secret in it must not reach logs either.
+#[tokio::test]
+async fn api_errors_mask_webhook_secrets() {
+    let secret = "octen_whsec_000G40O40K30E209185GO38E1S8124GJ2GAHC5OO34D1M70T3OFG";
+    let tail = "000G40O40K30E209";
+    let cases = [
+        (
+            200,
+            format!(
+                r#"{{"code":5001,"msg":"failed for {secret}","data":{{"webhook":{{"secret":"{secret}"}}}}}}"#
+            ),
+        ),
+        (502, format!("upstream said {secret}")),
+    ];
+    for (status, body) in cases {
+        let (_server, c) = stub(status, &body).await;
+        let err = c
+            .monitors()
+            .update("mon_1", &MonitorUpdateParams::default())
+            .await
+            .unwrap_err();
+        let api = err.as_api().expect("an API error");
+        for printed in [
+            format!("{err:?}"),
+            err.to_string(),
+            api.message.clone(),
+            String::from_utf8_lossy(&api.body).into_owned(),
+        ] {
+            assert!(
+                !printed.contains(tail),
+                "{status}: secret printed: {printed}"
+            );
+        }
     }
 }

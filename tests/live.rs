@@ -674,17 +674,71 @@ async fn monitor_lifecycle(
         "webhook and condition not removed"
     );
 
-    match c.monitors().trigger(&id).await {
+    let manual_run = match c.monitors().trigger(&id).await {
         Ok(r) => {
             let run = r.data.and_then(|d| d.run_id).unwrap_or_default();
             ensure!(!run.is_empty(), "trigger returned no run id");
             println!("trigger: {run} (request {})", r.request_id);
+            Some(run)
         }
         Err(err) if err.as_api().and_then(|a| a.code) == Some(409_101.0) => {
-            println!("trigger: 409101 (run in progress)")
+            println!("trigger: 409101 (run in progress)");
+            None
         }
         Err(err) => return Err(format!("trigger: {err}")),
+    };
+
+    // A second trigger within 3 seconds is refused with 429101; a client without retries sees it.
+    let no_retry = Client::builder()
+        .api_key(std::env::var("OCTEN_API_KEY").unwrap_or_default())
+        .max_retries(0)
+        .build()
+        .map_err(e)?;
+    let refused = |r: Result<MonitorTriggerResponse, Error>, status: u16, code: f64| match r {
+        Err(err) => err
+            .as_api()
+            .is_some_and(|a| a.status == status && a.code == Some(code)),
+        Ok(_) => false,
+    };
+    if let Some(run) = manual_run {
+        ensure!(
+            refused(no_retry.monitors().trigger(&id).await, 429, 429_101.0),
+            "a second trigger was not refused with 429101"
+        );
+        println!("trigger again: 429101");
+        let until = Instant::now() + std::time::Duration::from_secs(120);
+        while Instant::now() < until {
+            let status = c
+                .monitors()
+                .get_run(&id, &run)
+                .await
+                .map_err(e)?
+                .data
+                .and_then(|d| d.status)
+                .unwrap_or_default();
+            if ["completed", "skipped", "failed"].contains(&status.as_str()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+    } else {
+        println!("trigger again: skipped, the first trigger found a run in progress");
     }
+    // A paused monitor can't be triggered: 409103.
+    let pause = MonitorUpdateParams {
+        status: Some(MonitorStatus::Paused),
+        ..Default::default()
+    };
+    let paused = c.monitors().update(&id, &pause).await.map_err(e)?;
+    ensure!(
+        paused.data.and_then(|d| d.status).as_deref() == Some("paused"),
+        "pause before trigger failed"
+    );
+    ensure!(
+        refused(no_retry.monitors().trigger(&id).await, 409, 409_103.0),
+        "a trigger while paused was not refused with 409103"
+    );
+    println!("trigger paused: 409103");
 
     let page = c
         .monitors()

@@ -58,10 +58,10 @@ pub(crate) fn judge(status: u16, headers: &HeaderMap, body: &Bytes) -> Result<()
             .and_then(|obj| obj.get("code"))
             .and_then(|raw| number(raw))
             .filter(|f| f.is_finite()),
-        message,
+        message: String::from_utf8_lossy(&mask_secrets(message.as_bytes())).into_owned(),
         request_id: request_id(headers, top.as_ref()),
         retry_after,
-        body: body.clone(),
+        body: mask_secrets(body),
     })
 }
 
@@ -160,6 +160,28 @@ fn round_up_to_seconds(d: Duration) -> Duration {
         .checked_add(1)
         .map(Duration::from_secs)
         .unwrap_or(Duration::MAX)
+}
+
+const SECRET_PREFIX: &[u8] = b"octen_whsec_";
+
+/// `bytes` with every Monitor webhook signing secret replaced by `octen_whsec_***`. A create or
+/// update body that becomes an error still holds a new secret, and errors end up in logs.
+pub(crate) fn mask_secrets(bytes: &[u8]) -> Bytes {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(SECRET_PREFIX) {
+            out.extend_from_slice(b"octen_whsec_***");
+            i += SECRET_PREFIX.len();
+            while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Bytes::from(out)
 }
 
 #[cfg(test)]
