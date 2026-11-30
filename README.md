@@ -226,7 +226,7 @@ fn handle(body: &[u8], headers: &HeaderMap, secret: &str) -> u16 {
 }
 ```
 
-`webhook::verify` checks `X-Octen-Signature` (HMAC-SHA256, compared in constant time) and rejects an `X-Octen-Timestamp` further than the tolerance from now (`DEFAULT_TOLERANCE` is the documented 300 seconds). It needs no client or API key; `HeaderMap` is reqwest's (the `http` crate's), so headers from axum, hyper or actix convert directly. The secret is a `WebhookSecret`, whose `Debug` output is masked so it does not end up in logs; read it with `expose()`. A response's `Debug` output shows the size of its raw body, not the body. In run items and events, `changed` maps each output schema field to its change; `previous` and `current` are `serde_json::Value` because they can be a JSON string, number or boolean.
+`webhook::verify` checks `X-Octen-Signature` (HMAC-SHA256, compared in constant time) and rejects an `X-Octen-Timestamp` further than the tolerance from now (`DEFAULT_TOLERANCE` is the documented 300 seconds). It needs no client or API key. `HeaderMap` is the `http` 1.x type that reqwest re-exports, so the headers of a hyper or axum request can be passed as they are; with a framework that has its own header type, such as Actix Web, copy `X-Octen-Signature` and `X-Octen-Timestamp` into a `HeaderMap` first. The secret is a `WebhookSecret`, whose `Debug` output is masked so it does not end up in logs; read it with `expose()`. A response's `Debug` output shows the size of its raw body, not the body. In run items and events, `changed` maps each output schema field to its change; `previous` and `current` are `serde_json::Value` because they can be a JSON string, number or boolean.
 
 ## Client options
 

@@ -7,7 +7,7 @@
 - Local checks for Monitor requests (topic and page settings, URL format and length, counts and lengths from the spec, `limit` and `page_no` ranges, ids that are not blank, `.` or `..`) return `Error::Validation` before sending. Ids are escaped as path segments.
 - New: `webhook::verify` (and `verify_at`) checks Monitor webhook signatures (HMAC-SHA256, constant-time comparison, `DEFAULT_TOLERANCE` of 300 seconds); failures are a `WebhookError`, which never carries the secret. `MonitorWebhookPayload` types the payload. New dependencies: `hmac` and `sha2`.
 - Monitor writes (`create`, `update`, `delete`, `trigger`) are retried only on HTTP 429 or a failure to connect, because the API has no idempotency key. The other endpoints keep their retry policy.
-- A webhook secret is a `WebhookSecret` whose `Debug` output is masked, and the `Debug` output of every `Response` now shows the size of the raw body instead of its bytes.
+- A webhook secret is a `WebhookSecret` whose `Debug` output is masked, and the `Debug` output of every `Response`, and of `Error::Decode`, now shows the size of the raw body instead of its bytes; the bytes stay in `raw_json()` and in the `body` field.
 - GET and DELETE requests, and a POST without a body, are sent without a body or `Content-Type`.
 - The weekly drift check also covers the Monitor operations and their query parameters. `testdata/openapi.json` is the live spec of 2026-11-30.
 

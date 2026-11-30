@@ -82,7 +82,12 @@ pub fn verify_at(
     {
         return Err(WebhookError::MalformedHeader("X-Octen-Timestamp"));
     }
-    let sent = UNIX_EPOCH + Duration::from_secs(timestamp.parse().unwrap_or(u64::MAX >> 1));
+    // checked_add: on Windows a 12-digit timestamp can be beyond what SystemTime holds.
+    let sent = timestamp
+        .parse()
+        .ok()
+        .and_then(|secs| UNIX_EPOCH.checked_add(Duration::from_secs(secs)))
+        .ok_or(WebhookError::TimestampOutOfTolerance)?;
     // Compare instants without subtracting, so far-off timestamps can't overflow into a pass.
     let gap = now.duration_since(sent).unwrap_or_else(|e| e.duration());
     if gap > tolerance {

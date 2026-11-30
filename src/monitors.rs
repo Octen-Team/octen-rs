@@ -1380,9 +1380,16 @@ mod tests {
         all.iter().map(ToString::to_string).collect()
     }
 
-    // Every query parameter of the list operations, with its enum, matches the spec.
+    // Every query parameter of the list operations, with its enum, matches the spec. The published
+    // crate ships without the snapshot, so there the check is left to the repository.
     #[test]
     fn query_parameters_match_spec() {
+        let snapshot = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/openapi.json");
+        if std::env::var_os("OCTEN_SPEC_PATH").is_none() && !std::path::Path::new(snapshot).exists()
+        {
+            eprintln!("skipped: {snapshot} is not part of the published crate");
+            return;
+        }
         let list = MonitorListParams {
             status: Some(MonitorStatus::Active),
             limit: Some(1),

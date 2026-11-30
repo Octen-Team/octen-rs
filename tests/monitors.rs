@@ -852,3 +852,29 @@ async fn writes_are_not_retried_reads_are() {
         );
     }
 }
+
+// A create or update body that does not decode still holds the secret: Error's Debug output must not print it.
+#[tokio::test]
+async fn decode_error_debug_hides_the_body() {
+    let body = fixture("update_add_webhook").replacen(
+        r#""notifications_7d":"#,
+        r#""notifications_7d":"many","x":"#,
+        1,
+    );
+    assert!(body.contains("many"), "the fixture changed");
+    let (_server, c) = stub(200, &body).await;
+    let err = c
+        .monitors()
+        .update("mon_1", &MonitorUpdateParams::default())
+        .await
+        .unwrap_err();
+    let tail = "000G40O40K30E209"; // start of the docs test secret used in the fixtures
+    assert!(body.contains(tail));
+    for printed in [format!("{err:?}"), format!("{err:#?}"), err.to_string()] {
+        assert!(!printed.contains(tail), "secret printed: {printed}");
+    }
+    match err {
+        Error::Decode { body: raw, .. } => assert_eq!(raw, body.as_bytes()),
+        other => panic!("{other:?}"),
+    }
+}
