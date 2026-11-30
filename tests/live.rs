@@ -684,8 +684,10 @@ async fn monitor_lifecycle(
         .data
         .ok_or("get returned no data")?;
     ensure!(
-        after.webhook.is_none() && after.condition.is_none(),
-        "get still shows a webhook or condition"
+        after.monitor_id.as_deref() == Some(id.as_str())
+            && after.webhook.is_none()
+            && after.condition.is_none(),
+        "get does not show this monitor without a webhook and condition"
     );
 
     let manual_run = match c.monitors().trigger(&id).await {
