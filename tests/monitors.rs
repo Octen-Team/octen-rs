@@ -472,6 +472,11 @@ async fn v_create_validation() {
             "page.urls[0]",
         ),
         (
+            "V6 backslash authority",
+            page(vec!["https://\\example.com/x".into()]),
+            "page.urls[0]",
+        ),
+        (
             "V12 empty authority",
             MonitorCreateParams {
                 webhook: Some(MonitorWebhookParams {

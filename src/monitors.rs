@@ -638,9 +638,10 @@ fn check_url(field: &str, value: &str, https_only: bool) -> Result<(), Error> {
             format!("{field} must be {want} URL."),
         ));
     }
-    // The URL parser turns "https:///host" into "https://host"; the string sent must itself have a host.
+    // The URL parser turns "https:///host" and "https://\host" into "https://host"; the string sent
+    // must itself have a host.
     let rest = &value[lower.find("://").map_or(0, |i| i + 3)..];
-    if rest.starts_with(['/', '?', '#']) {
+    if rest.starts_with(['/', '\\', '?', '#']) {
         return Err(Error::validation(
             field,
             format!("{field} must be a valid URL with a host."),
