@@ -414,3 +414,387 @@ async fn live_vl_embedding_unreachable_media() {
     );
     println!("message={:?} request_id={:?}", api.message, api.request_id);
 }
+
+// The Monitor lifecycle creates billed, persistent monitors, so it also needs OCTEN_LIVE_MONITOR=1.
+// The account may be shared: names carry a unique stamp, at most two monitors exist at a time, and
+// only the monitors created here are deleted.
+fn require_monitor_flag() {
+    assert!(
+        std::env::var("OCTEN_LIVE_MONITOR").as_deref() == Ok("1"),
+        "the Monitor live test also needs OCTEN_LIVE_MONITOR=1"
+    );
+}
+
+macro_rules! ensure {
+    ($cond:expr, $($msg:tt)+) => {
+        if !$cond {
+            return Err(format!($($msg)+));
+        }
+    };
+}
+
+async fn count_monitors(c: &Client) -> Result<usize, String> {
+    let mut n = 0;
+    let mut cursor = None;
+    loop {
+        let params = MonitorListParams {
+            limit: Some(100),
+            cursor: cursor.take(),
+            ..Default::default()
+        };
+        let page = c
+            .monitors()
+            .list(&params)
+            .await
+            .map_err(|e| e.to_string())?;
+        let data = page.data.unwrap_or_default();
+        n += data.monitors.unwrap_or_default().len();
+        match data.next_cursor.filter(|c| !c.is_empty()) {
+            Some(next) => cursor = Some(next),
+            None => return Ok(n),
+        }
+    }
+}
+
+async fn monitor_lifecycle(
+    c: &Client,
+    names: &[String; 2],
+    stamp: &str,
+    created: &mut Vec<String>,
+) -> Result<(), String> {
+    let e = |e: Error| e.to_string();
+    let n = count_monitors(c).await?;
+    ensure!(
+        n < 28,
+        "{n} monitors on the account; run the cleanup script first"
+    );
+
+    let m = c
+        .monitors()
+        .create(&MonitorCreateParams {
+            name: Some(names[0].clone()),
+            schedule: Some(MonitorSchedule {
+                interval: Some("30d".into()),
+                ..Default::default()
+            }),
+            metadata: [("suite".to_owned(), "sdk-live".to_owned())].into(),
+            ..MonitorCreateParams::topic("solid-state battery breakthroughs")
+        })
+        .await
+        .map_err(e)?;
+    let data = m.data.clone().unwrap_or_default();
+    let id = data.monitor_id.clone().unwrap_or_default();
+    let first_run = data.first_run_id.clone().unwrap_or_default();
+    created.push(id.clone());
+    println!(
+        "create: {id} (request {}), first run {first_run}",
+        m.request_id
+    );
+
+    let got = c
+        .monitors()
+        .get(&id)
+        .await
+        .map_err(e)?
+        .data
+        .unwrap_or_default();
+    ensure!(
+        got.name.as_deref() == Some(names[0].as_str()),
+        "get: name {:?}",
+        got.name
+    );
+    ensure!(
+        got.status.as_deref() == Some("active"),
+        "get: status {:?}",
+        got.status
+    );
+    let by_name = MonitorListParams {
+        name: Some(stamp.into()),
+        limit: Some(5),
+        ..Default::default()
+    };
+    let listed = c.monitors().list(&by_name).await.map_err(e)?;
+    let ids: Vec<_> = listed
+        .data
+        .unwrap_or_default()
+        .monitors
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| m.monitor_id)
+        .collect();
+    ensure!(ids == vec![id.clone()], "list by name: {ids:?}");
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(300);
+    let status = loop {
+        let run = c.monitors().get_run(&id, &first_run).await.map_err(e)?;
+        let status = run.data.and_then(|d| d.status).unwrap_or_default();
+        if ["completed", "skipped", "failed"].contains(&status.as_str())
+            || Instant::now() > deadline
+        {
+            println!("first run: {status} (request {})", run.request_id);
+            break status;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    };
+    ensure!(
+        ["completed", "skipped", "failed"].contains(&status.as_str()),
+        "first run still {status:?} after 5 minutes"
+    );
+    let runs = c
+        .monitors()
+        .list_runs(
+            &id,
+            &MonitorListRunsParams {
+                limit: Some(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(e)?;
+    ensure!(
+        !runs
+            .data
+            .unwrap_or_default()
+            .runs
+            .unwrap_or_default()
+            .is_empty(),
+        "list_runs returned no runs"
+    );
+    c.monitors()
+        .list_events(
+            &id,
+            &MonitorListEventsParams {
+                limit: Some(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(e)?;
+
+    let upd = c
+        .monitors()
+        .update(
+            &id,
+            &MonitorUpdateParams {
+                condition: Patch::Set("major new results".into()),
+                metadata: Patch::Set(
+                    [("suite", "sdk-live"), ("step", "update")]
+                        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                        .into(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(e)?;
+    let condition = upd.data.unwrap_or_default().condition;
+    ensure!(
+        condition.as_deref() == Some("major new results"),
+        "update condition: {condition:?}"
+    );
+    for s in [MonitorStatus::Paused, MonitorStatus::Active] {
+        let r = c
+            .monitors()
+            .update(
+                &id,
+                &MonitorUpdateParams {
+                    status: Some(s),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(e)?;
+        let got = r.data.unwrap_or_default().status;
+        ensure!(
+            got.as_deref() == Some(s.as_str()),
+            "update status {s}: {got:?}"
+        );
+    }
+
+    // Booleans only: a failing check must not print a real signing secret.
+    let webhook = |w: MonitorWebhookUpdate| MonitorUpdateParams {
+        webhook: Patch::Set(w),
+        ..Default::default()
+    };
+    let secret_of = |r: MonitorUpdateResponse| {
+        r.data
+            .and_then(|d| d.webhook)
+            .and_then(|w| w.secret)
+            .map(|s| s.expose().to_owned())
+            .unwrap_or_default()
+    };
+    let added = c
+        .monitors()
+        .update(
+            &id,
+            &webhook(MonitorWebhookUpdate {
+                url: Some("https://example.com/octen-sdk-live".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .map_err(e)?;
+    let first = secret_of(added);
+    ensure!(
+        first.starts_with("octen_whsec_"),
+        "adding a webhook did not return a secret"
+    );
+    let rotated = c
+        .monitors()
+        .update(
+            &id,
+            &webhook(MonitorWebhookUpdate {
+                rotate_secret: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .map_err(e)?;
+    let second = secret_of(rotated);
+    ensure!(
+        second.starts_with("octen_whsec_") && second != first,
+        "rotation did not return a new secret"
+    );
+    let removed = c
+        .monitors()
+        .update(
+            &id,
+            &MonitorUpdateParams {
+                webhook: Patch::Null,
+                condition: Patch::Null,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(e)?
+        .data
+        .unwrap_or_default();
+    ensure!(
+        removed.webhook.is_none() && removed.condition.is_none(),
+        "webhook and condition not removed"
+    );
+
+    match c.monitors().trigger(&id).await {
+        Ok(r) => {
+            let run = r.data.and_then(|d| d.run_id).unwrap_or_default();
+            ensure!(!run.is_empty(), "trigger returned no run id");
+            println!("trigger: {run} (request {})", r.request_id);
+        }
+        Err(err) if err.as_api().and_then(|a| a.code) == Some(409_101.0) => {
+            println!("trigger: 409101 (run in progress)")
+        }
+        Err(err) => return Err(format!("trigger: {err}")),
+    }
+
+    let page = c
+        .monitors()
+        .create(&MonitorCreateParams {
+            name: Some(names[1].clone()),
+            schedule: Some(MonitorSchedule {
+                interval: Some("30d".into()),
+                ..Default::default()
+            }),
+            ..MonitorCreateParams::page(["https://example.com/"])
+        })
+        .await
+        .map_err(e)?;
+    let pid = page.data.and_then(|d| d.monitor_id).unwrap_or_default();
+    created.push(pid.clone());
+    let kind = c
+        .monitors()
+        .get(&pid)
+        .await
+        .map_err(e)?
+        .data
+        .and_then(|d| d.r#type);
+    ensure!(
+        kind.as_deref() == Some("page"),
+        "page monitor type {kind:?}"
+    );
+    let d = c
+        .monitors()
+        .delete(&pid)
+        .await
+        .map_err(e)?
+        .data
+        .and_then(|d| d.status);
+    ensure!(
+        d.as_deref() == Some("deleted"),
+        "delete page monitor: {d:?}"
+    );
+    created.retain(|x| *x != pid);
+
+    let d = c
+        .monitors()
+        .delete(&id)
+        .await
+        .map_err(e)?
+        .data
+        .and_then(|d| d.status);
+    ensure!(d.as_deref() == Some("deleted"), "delete: {d:?}");
+    created.retain(|x| *x != id);
+    match c.monitors().get(&id).await {
+        Err(err) => {
+            let api = err.as_api();
+            ensure!(
+                api.is_some_and(|a| a.status == 404 && a.code == Some(404_101.0)),
+                "get after delete: {err}"
+            );
+        }
+        Ok(_) => return Err("get after delete succeeded".into()),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "calls the production API and creates monitors; also needs OCTEN_LIVE_MONITOR=1"]
+async fn live_monitors_lifecycle() {
+    let c = live_client();
+    require_monitor_flag();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let stamp = format!("{}-{}", now.as_secs(), now.subsec_micros());
+    let names = [
+        format!("[sdk-live] rust {stamp}"),
+        format!("[sdk-live] rust page {stamp}"),
+    ];
+    let mut created = Vec::new();
+    let outcome = monitor_lifecycle(&c, &names, &stamp, &mut created).await;
+
+    // Cleanup runs whatever happened: the ids created here, then exact-name matches in case a create
+    // ran but lost its response.
+    let mut failed = Vec::new();
+    for id in &created {
+        if let Err(err) = c.monitors().delete(id).await {
+            failed.push(format!("{id}: {err}"));
+        }
+    }
+    for name in &names {
+        let params = MonitorListParams {
+            name: Some(name.clone()),
+            limit: Some(100),
+            ..Default::default()
+        };
+        match c.monitors().list(&params).await {
+            Ok(page) => {
+                for m in page.data.unwrap_or_default().monitors.unwrap_or_default() {
+                    if m.name.as_deref() == Some(name.as_str()) {
+                        if let Some(id) = m.monitor_id {
+                            if let Err(err) = c.monitors().delete(&id).await {
+                                failed.push(format!("{id}: {err}"));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => failed.push(format!("{name}: {err}")),
+        }
+    }
+    println!(
+        "monitors after: {:?}; cleanup failures: {failed:?}",
+        count_monitors(&c).await
+    );
+    outcome.unwrap();
+    assert!(failed.is_empty(), "cleanup failed: {failed:?}");
+}

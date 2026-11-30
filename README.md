@@ -2,11 +2,12 @@
 
 Official Rust SDK for the [Octen](https://docs.octen.ai) API. It is asynchronous (Tokio), and needs Rust 1.85 or newer.
 
-It covers thirteen endpoints: Web Search, Web Search Premier, Broad Search, News Search, Business Search, Pulse Search, Place Search, Image Search, Video Search (invite-only beta), Design Search, Extract, Embedding and VL Embedding.
+It covers thirteen endpoints: Web Search, Web Search Premier, Broad Search, News Search, Business Search, Pulse Search, Place Search, Image Search, Video Search (invite-only beta), Design Search, Extract, Embedding and VL Embedding, plus the nine operations of the [Monitor API](#monitor-api) and webhook signature verification.
 
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Methods](#methods)
+- [Monitor API](#monitor-api)
 - [Client options](#client-options)
 - [Local validation](#local-validation)
 - [Errors](#errors)
@@ -57,6 +58,15 @@ Request structs have public fields, `Default`, and a constructor for the require
 | `client.extract().extract(&ExtractParams)` | `POST /extract` |
 | `client.embedding().create(&EmbeddingParams)` | `POST /embedding` |
 | `client.vl_embedding().create(&VlEmbeddingParams)` | `POST /vl-embedding` |
+| `client.monitors().create(&MonitorCreateParams)` | `POST /monitors` |
+| `client.monitors().list(&MonitorListParams)` | `GET /monitors` |
+| `client.monitors().get(monitor_id)` | `GET /monitors/{id}` |
+| `client.monitors().update(monitor_id, &MonitorUpdateParams)` | `PATCH /monitors/{id}` |
+| `client.monitors().delete(monitor_id)` | `DELETE /monitors/{id}` |
+| `client.monitors().trigger(monitor_id)` | `POST /monitors/{id}/trigger` |
+| `client.monitors().list_runs(monitor_id, &MonitorListRunsParams)` | `GET /monitors/{id}/runs` |
+| `client.monitors().get_run(monitor_id, run_id)` | `GET /monitors/{id}/runs/{run_id}` |
+| `client.monitors().list_events(monitor_id, &MonitorListEventsParams)` | `GET /monitors/{id}/events` |
 
 ```rust,no_run
 use octen::*;
@@ -152,6 +162,72 @@ Notes on individual endpoints:
 - **Embedding.** `results[i].index` is the position in `input`. Texts longer than 10,000 characters are cut by the server, which says so in `meta.warning`.
 - **VL Embedding.** The server must be able to fetch an image or video URL; when it cannot, it answers with a 400 (`Invalid params.` or `Video is not reachable`). A long video can take longer than the default 30 s: set a timeout for that call. Each result's `result_type` is `vl` or `fusion`, returned as sent.
 
+## Monitor API
+
+A monitor watches a **topic** (new results for a search query) or up to 10 **pages** (changes to their content) on a schedule, and records an event when something worth knowing changes. Events reach you by webhook, by email, or by reading them with `list_events`. Each account can have up to 30 monitors.
+
+```rust,no_run
+use octen::*;
+
+# async fn run(client: Client) -> Result<(), Error> {
+let m = client
+    .monitors()
+    .create(&MonitorCreateParams {
+        condition: Some("a substantive new development".into()),
+        schedule: Some(MonitorSchedule { interval: Some("1d".into()), ..Default::default() }),
+        ..MonitorCreateParams::topic("solid-state battery breakthroughs")
+    })
+    .await?;
+let id = m.data.and_then(|d| d.monitor_id).unwrap_or_default();
+
+let events = client
+    .monitors()
+    .list_events(&id, &MonitorListEventsParams { limit: Some(20), ..Default::default() })
+    .await?;
+for e in events.data.and_then(|d| d.events).unwrap_or_default() {
+    println!("{:?} {:?} {:?}", e.change_status, e.title, e.url);
+}
+
+let pause = MonitorUpdateParams { status: Some(MonitorStatus::Paused), ..Default::default() };
+client.monitors().update(&id, &pause).await?; // stop scheduled runs
+let resume = MonitorUpdateParams { status: Some(MonitorStatus::Active), ..Default::default() };
+client.monitors().update(&id, &resume).await?; // resume them
+client.monitors().delete(&id).await?; // can't be undone
+# Ok(()) }
+```
+
+A page monitor starts from `MonitorCreateParams::page(["https://example.com/"])` instead.
+
+List methods return `data.next_cursor`; pass it as `cursor` for the next page, and an empty value means the last page. `list` can page by number instead: with `page_no`, `next_cursor` is always empty and `data.total` counts the matching monitors.
+
+**`update` sends only what you set.** `Option` fields left `None` are not sent. `condition`, `webhook`, `email`, `metadata`, every `topic` field except `query`, and `page.output_schema` are `Patch` values with three states: `Patch::Unchanged` (the default) leaves the field as it is, `Patch::Null` sends `null` to clear it (a `topic` field goes back to its default), and `Patch::Set(v)` sets it. `webhook: Patch::Set(MonitorWebhookUpdate { rotate_secret: Some(true), ..Default::default() })` rotates the signing secret without changing the URL; changing only the URL of an existing webhook keeps its secret and returns none. A replacement `schedule` needs `interval` or `cron`.
+
+**Writes are not retried after they may have been sent.** `create`, `update`, `delete` and `trigger` are retried only on HTTP 429 or a failure to connect: the API has no idempotency key, so a retried `create` could leave two monitors. After a timeout or a 5xx on one of them, check with `get` or `list` before trying again.
+
+**Local checks** (`Error::Validation` before sending, with `field` naming the path): a topic monitor has `topic` and a page monitor `page`; `topic.query` is not blank and is at most 500 characters; `page.urls` has 1 to 10 http(s) URLs of at most 2048 bytes, each with a host and no control characters; an output schema has at most 20 fields with names up to 64 characters; `name` is at most 256 and `condition` at most 1000 characters; `metadata` has at most 8 pairs, keys up to 16 and values up to 512 characters; `email.to` has 1 to 5 addresses; a webhook URL is https; `schedule` has `interval` or `cron`, not both; `limit` is 1 to 100 (1 to 20 for events); `page_no` is 1 to 10000 and not combined with `cursor`; ids are not blank, `.` or `..`, and are escaped in the path.
+
+**Common error codes** (`ApiError::code`): `409101` a run is still in progress (`trigger`), `409103` the monitor is paused (`trigger`; resume it first), `409102` a concurrent update conflicted (safe to retry yourself), `429101` less than 3 seconds since the last manual trigger, `404101` the monitor does not exist.
+
+**Verifying webhooks.** With a webhook, `create` (or `update` adding one, or rotating the secret) returns `data.webhook.secret` once. Store it and verify each delivery against the raw request body:
+
+```rust,no_run
+use octen::webhook::{self, HeaderMap};
+
+fn handle(body: &[u8], headers: &HeaderMap, secret: &str) -> u16 {
+    if webhook::verify(body, headers, secret, webhook::DEFAULT_TOLERANCE).is_err() {
+        return 401; // do not process it
+    }
+    let Ok(payload) = serde_json::from_slice::<octen::MonitorWebhookPayload>(body) else {
+        return 400;
+    };
+    // One delivery per run: deduplicate on (monitor_id, run_id).
+    println!("{:?} {:?}", payload.monitor_id, payload.run_id);
+    204
+}
+```
+
+`webhook::verify` checks `X-Octen-Signature` (HMAC-SHA256, compared in constant time) and rejects an `X-Octen-Timestamp` further than the tolerance from now (`DEFAULT_TOLERANCE` is the documented 300 seconds). It needs no client or API key; `HeaderMap` is reqwest's (the `http` crate's), so headers from axum, hyper or actix convert directly. The secret is a `WebhookSecret`, whose `Debug` output is masked so it does not end up in logs; read it with `expose()`. A response's `Debug` output shows the size of its raw body, not the body. In run items and events, `changed` maps each output schema field to its change; `previous` and `current` are `serde_json::Value` because they can be a JSON string, number or boolean.
+
 ## Client options
 
 ```rust,no_run
@@ -190,6 +266,7 @@ Before sending anything the SDK checks only the required inputs, and reports a p
 - Embedding needs 1 to 1000 texts (`input`), none blank (`input[2]`), because the server accepts and bills a blank text.
 - VL Embedding needs 1 to 20 items (`input.contents`), none blank (`input.contents[0]`).
 - `latitude`, `longitude` and `fps` must be finite: JSON has no NaN or infinity.
+- Monitor requests have more checks, taken from the spec: see [Monitor API](#monitor-api).
 
 Value ranges (such as `count`, `dimension` or the number of images) are left to the server, which answers most out-of-range values with a 400. Extract is the exception for two fields: the server moves an out-of-range `timeout` or `max_age_seconds` to the nearest bound instead: `timeout` to 1 to 60 s, and `max_age_seconds` to at least 300, so a smaller value can still return a cached copy. Enum fields are typed, so only documented values can be sent.
 
@@ -223,7 +300,7 @@ match client.search().search(&octen::SearchParams::new("hello")).await {
 
 **Retried automatically** (up to `max_retries` times, 3 by default): HTTP 408, 429, 500, 502, 503 and 504, and errors while establishing the connection, which never reached the server. Waits are `1 s * 2^(n-1)` before retry `n`, plus up to 25% jitter, at most 60 s; a `Retry-After` (seconds or an HTTP date) is honoured on 429 and 503, and if it asks for more than 60 s the call stops with the error. Every retry sends the same request body.
 
-**Not retried:** an SDK timeout (the server may have finished and billed the request), a timeout of the HTTP client itself, a connection that failed after the request was sent, and any other status. Dropping the future cancels the call. The SDK makes every retry itself: the HTTP client's own retries are turned off, also on a builder passed to `http_client_builder`.
+**Not retried:** an SDK timeout (the server may have finished and billed the request), a timeout of the HTTP client itself, a connection that failed after the request was sent, and any other status. Monitor writes (`create`, `update`, `delete`, `trigger`) are not retried on 408 or 5xx either: only on 429 or a failure to connect (see [Monitor API](#monitor-api)). Dropping the future cancels the call. The SDK makes every retry itself: the HTTP client's own retries are turned off, also on a builder passed to `http_client_builder`.
 
 **Timeouts** cover each attempt, from connecting to reading the whole body. The call's `RequestOptions` timeout wins, then the client's `timeout`, then the endpoint default: 30 s; 120 s for Broad Search; for Extract, the per-URL `timeout` clamped to 1 to 60 s (30 s when unset) plus 90 s, so 120 s by default and 150 s with `timeout: Some(60)`. A client timeout shorter than that also applies to Extract and can stop it while the server is still working; set a per-call timeout in that case.
 
@@ -242,6 +319,7 @@ Behaviour matches the Python (`octen-py` 0.13.1), TypeScript and Go SDKs, with t
 | Proxies | Environment | Environment (Go), runtime defaults (TypeScript) | Environment variables only |
 | Cancellation | — | `AbortSignal` / `context.Context` | Drop the future |
 | Blocking client | Yes | — | No; asynchronous only |
+| Clearing a field in a Monitor update | `None` (leave it out with the `NOT_GIVEN` default) | `null` / `octen.Null[T]()` | `Patch::Null` (`Patch::Unchanged` by default) |
 
 ## Versioning
 
@@ -251,8 +329,8 @@ The crate follows semantic versioning; before 1.0 a minor release may contain in
 
 ```sh
 cargo test                                   # unit, contract and mock-server tests
-OCTEN_LIVE=1 OCTEN_LIVE_VIDEO=1 OCTEN_API_KEY=... \
-  cargo test --test live -- --ignored --test-threads=1   # production API, billed
+OCTEN_LIVE=1 OCTEN_LIVE_VIDEO=1 OCTEN_LIVE_MONITOR=1 OCTEN_API_KEY=... \
+  cargo test --test live -- --ignored --test-threads=1   # production API, billed; creates and deletes monitors
 ```
 
 `testdata/openapi.json` is a snapshot of the public OpenAPI spec that `tests/contract.rs` checks the request fields, enum values and response examples against. A weekly workflow runs the same tests against the live spec (`OCTEN_SPEC_PATH`) and fails when it has drifted; it never rewrites the snapshot.
