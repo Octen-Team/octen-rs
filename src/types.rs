@@ -108,7 +108,7 @@ pub struct FullContentOptions {
 }
 
 /// The response envelope shared by every endpoint; each endpoint names it with its own data and meta.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct Response<D, M> {
     /// The business code; 0 on success.
@@ -128,6 +128,20 @@ pub struct Response<D, M> {
     pub meta: Option<M>,
     #[serde(skip)]
     raw: Bytes,
+}
+
+// The raw body is shown by size only: a Monitor create or update body holds an unmasked webhook secret.
+impl<D: std::fmt::Debug, M: std::fmt::Debug> std::fmt::Debug for Response<D, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("code", &self.code)
+            .field("msg", &self.msg)
+            .field("request_id", &self.request_id)
+            .field("data", &self.data)
+            .field("meta", &self.meta)
+            .field("raw", &format_args!("<{} bytes>", self.raw.len()))
+            .finish()
+    }
 }
 
 impl<D, M> Response<D, M> {

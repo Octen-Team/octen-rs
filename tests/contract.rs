@@ -53,8 +53,25 @@ fn ref_name(schema: &Value) -> String {
         .to_owned()
 }
 
-fn request_schema(spec: &Value, path: &str) -> Value {
-    spec["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"].clone()
+/// An operation: a path for POST, or "METHOD path" for the others (`PATCH /monitors/{id}`).
+fn op(operation: &str) -> (String, &str) {
+    match operation.split_once(' ') {
+        Some((method, path)) => (method.to_ascii_lowercase(), path),
+        None => ("post".to_owned(), operation),
+    }
+}
+
+fn operation<'a>(spec: &'a Value, operation: &str) -> &'a Value {
+    let (method, path) = op(operation);
+    &spec["paths"][path][method.as_str()]
+}
+
+fn request_schema(spec: &Value, operation_name: &str) -> Value {
+    operation(spec, operation_name)["requestBody"]["content"]["application/json"]["schema"].clone()
+}
+
+fn has_request_body(spec: &Value, operation_name: &str) -> bool {
+    operation(spec, operation_name).get("requestBody").is_some()
 }
 
 /// Compares the keys of `value` with the schema's properties, level by level; `at` names the
@@ -332,8 +349,8 @@ fn full_requests() -> Vec<(&'static str, Value)> {
         web_search: Some(DesignWebSearchOptions {
             enable: Some(true),
             count: Some(3),
-            highlight,
-            full_content,
+            highlight: highlight.clone(),
+            full_content: full_content.clone(),
             include_domains: strings("a.com"),
             exclude_domains: strings("b.com"),
             language: vec![Language::Es],
@@ -378,8 +395,76 @@ fn full_requests() -> Vec<(&'static str, Value)> {
             ],
         )
     };
+    let fields = vec![MonitorOutputSchemaField {
+        field_desc: s("d"),
+        ..MonitorOutputSchemaField::new("f", MonitorFieldType::Number)
+    }];
+    // Topic and page both set, so every property shows; the server takes the one `type` names.
+    let monitor = MonitorCreateParams {
+        topic: Some(MonitorTopicOptions {
+            query: "q".into(),
+            include_domains: strings("a.com"),
+            exclude_domains: strings("b.com"),
+            highlight: highlight.clone(),
+            full_content: full_content.clone(),
+            include_images: Some(true),
+            output_schema: fields.clone(),
+        }),
+        page: Some(MonitorPageOptions {
+            urls: strings("https://a.com"),
+            output_schema: fields.clone(),
+        }),
+        name: s("n"),
+        condition: s("c"),
+        schedule: Some(MonitorSchedule {
+            interval: s("1d"),
+            cron: s("0 * * * *"),
+            timezone: s("UTC"),
+        }),
+        webhook: Some(MonitorWebhookParams {
+            url: "https://a.com/h".into(),
+        }),
+        email: Some(MonitorEmailParams {
+            to: strings("a@b.co"),
+        }),
+        metadata: [("k".to_owned(), "v".to_owned())].into(),
+        ..MonitorCreateParams::topic("q")
+    };
+    let monitor_update = MonitorUpdateParams {
+        status: Some(MonitorStatus::Paused),
+        name: s("n"),
+        condition: Patch::Set("c".into()),
+        topic: Some(MonitorTopicUpdate {
+            query: s("q"),
+            include_domains: Patch::Set(strings("a.com")),
+            exclude_domains: Patch::Set(strings("b.com")),
+            highlight: Patch::Set(highlight.clone().unwrap()),
+            full_content: Patch::Set(full_content.clone().unwrap()),
+            include_images: Patch::Set(true),
+            output_schema: Patch::Set(fields.clone()),
+        }),
+        page: Some(MonitorPageUpdate {
+            urls: Some(strings("https://a.com")),
+            output_schema: Patch::Set(fields),
+        }),
+        schedule: Some(MonitorSchedule {
+            interval: s("1d"),
+            cron: s("0 * * * *"),
+            timezone: s("UTC"),
+        }),
+        webhook: Patch::Set(MonitorWebhookUpdate {
+            url: s("https://a.com/h"),
+            rotate_secret: Some(true),
+        }),
+        email: Patch::Set(MonitorEmailParams {
+            to: strings("a@b.co"),
+        }),
+        metadata: Patch::Set([("k".to_owned(), "v".to_owned())].into()),
+    };
     let v = |p: &dyn erased::Ser| p.to_value();
     vec![
+        ("/monitors", v(&monitor)),
+        ("PATCH /monitors/{id}", v(&monitor_update)),
         ("/search", v(&web)),
         ("/search-premier", v(&web)),
         ("/broad-search", v(&broad)),
@@ -547,6 +632,23 @@ fn enum_values_match_spec() {
         ("EmbeddingRequest", "model", strs(EmbeddingModel::ALL)),
         ("EmbeddingRequest", "input_type", strs(InputType::ALL)),
         ("VLEmbeddingRequest", "model", strs(VlEmbeddingModel::ALL)),
+        ("MonitorCreateRequest", "type", strs(MonitorType::ALL)),
+        (
+            "MonitorCreateRequest",
+            "topic.output_schema.field_type",
+            strs(MonitorFieldType::ALL),
+        ),
+        (
+            "MonitorCreateRequest",
+            "page.output_schema.field_type",
+            strs(MonitorFieldType::ALL),
+        ),
+        ("MonitorUpdateRequest", "status", strs(MonitorStatus::ALL)),
+        (
+            "MonitorUpdateRequest",
+            "topic.output_schema.field_type",
+            strs(MonitorFieldType::ALL),
+        ),
     ];
     let mut diffs = Vec::new();
     for (schema, path, sdk) in cases {
@@ -651,11 +753,59 @@ fn contract_table() -> BTreeMap<&'static str, (&'static str, Check)> {
             "vl_embedding().create",
             ("/vl-embedding", roundtrip::<VlEmbeddingResponse>),
         ),
+        (
+            "monitors().create",
+            ("/monitors", roundtrip::<MonitorCreateResponse>),
+        ),
+        (
+            "monitors().list",
+            ("GET /monitors", roundtrip::<MonitorListResponse>),
+        ),
+        (
+            "monitors().get",
+            ("GET /monitors/{id}", roundtrip::<MonitorGetResponse>),
+        ),
+        (
+            "monitors().update",
+            ("PATCH /monitors/{id}", roundtrip::<MonitorUpdateResponse>),
+        ),
+        (
+            "monitors().delete",
+            ("DELETE /monitors/{id}", roundtrip::<MonitorDeleteResponse>),
+        ),
+        (
+            "monitors().trigger",
+            (
+                "/monitors/{id}/trigger",
+                roundtrip::<MonitorTriggerResponse>,
+            ),
+        ),
+        (
+            "monitors().list_runs",
+            (
+                "GET /monitors/{id}/runs",
+                roundtrip::<MonitorRunListResponse>,
+            ),
+        ),
+        (
+            "monitors().get_run",
+            (
+                "GET /monitors/{id}/runs/{run_id}",
+                roundtrip::<MonitorRunResponse>,
+            ),
+        ),
+        (
+            "monitors().list_events",
+            (
+                "GET /monitors/{id}/events",
+                roundtrip::<MonitorEventListResponse>,
+            ),
+        ),
     ])
 }
 
 fn examples(spec: &Value, path: &str) -> Vec<(String, Value)> {
-    let content = &spec["paths"][path]["post"]["responses"]["200"]["content"]["application/json"];
+    let content = &operation(spec, path)["responses"]["200"]["content"]["application/json"];
     let mut out = Vec::new();
     if let Some(ex) = content.get("example") {
         out.push(("example".to_owned(), ex.clone()));
@@ -680,7 +830,15 @@ fn synthesize(spec: &Value, schema: &Value, depth: usize) -> Value {
     if let Some(variants) = schema.get("oneOf").and_then(Value::as_array) {
         return synthesize(spec, &variants[0], depth + 1);
     }
-    match schema.get("type").and_then(Value::as_str) {
+    // OpenAPI 3.1 type lists: the first type that is not null (Monitor field changes list several).
+    let kind = match schema.get("type") {
+        Some(Value::Array(types)) => types
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|t| *t != "null"),
+        other => other.and_then(Value::as_str),
+    };
+    match kind {
         Some("string") => json!("x"),
         Some("integer") => json!(1),
         Some("number") => json!(1.5),
@@ -717,8 +875,8 @@ fn spec_response_schemas_decode() {
     let spec = spec();
     let mut problems = Vec::new();
     for (method, (path, check)) in contract_table() {
-        let schema = &spec["paths"][path]["post"]["responses"]["200"]["content"]
-            ["application/json"]["schema"];
+        let schema =
+            &operation(&spec, path)["responses"]["200"]["content"]["application/json"]["schema"];
         let sample = synthesize(&spec, schema, 0);
         match check(&sample) {
             Err(e) => problems.push(format!(
@@ -773,12 +931,27 @@ fn contract_table_covers_every_method() {
         "extract().extract",
         "embedding().create",
         "vl_embedding().create",
+        "monitors().create",
+        "monitors().list",
+        "monitors().get",
+        "monitors().update",
+        "monitors().delete",
+        "monitors().trigger",
+        "monitors().list_runs",
+        "monitors().get_run",
+        "monitors().list_events",
     ];
+    let spec = spec();
     let table = contract_table();
     let listed: BTreeSet<&str> = methods.into_iter().collect();
     let covered: BTreeSet<&str> = table.keys().copied().collect();
     assert_eq!(listed, covered);
-    let paths: BTreeSet<&str> = table.values().map(|(p, _)| *p).collect();
+    // Operations without a request body (GET, DELETE, trigger) have nothing to send.
+    let paths: BTreeSet<&str> = table
+        .values()
+        .map(|(p, _)| *p)
+        .filter(|p| has_request_body(&spec, p))
+        .collect();
     let requests: BTreeSet<&str> = full_requests().into_iter().map(|(p, _)| p).collect();
     assert_eq!(
         paths, requests,
@@ -876,6 +1049,12 @@ fn minimal_requests() -> Vec<(&'static str, Value)> {
                 vec![VlEmbeddingContent::Text("a".into())],
             )),
         ),
+        ("/monitors", v(&MonitorCreateParams::topic("q"))),
+        (
+            "/monitors",
+            v(&MonitorCreateParams::page(["https://a.com"])),
+        ),
+        ("PATCH /monitors/{id}", v(&MonitorUpdateParams::default())),
     ]
 }
 
@@ -969,6 +1148,36 @@ fn minimal_nested_requests() -> Vec<(&'static str, Value)> {
                 ..ExtractParams::new(["https://a.com"])
             }),
         ),
+        (
+            "/monitors",
+            v(&MonitorCreateParams {
+                topic: Some(MonitorTopicOptions {
+                    highlight: Some(HighlightOptions::default()),
+                    full_content: Some(FullContentOptions::default()),
+                    output_schema: vec![MonitorOutputSchemaField::new(
+                        "f",
+                        MonitorFieldType::String,
+                    )],
+                    ..Default::default()
+                }),
+                schedule: Some(MonitorSchedule::default()),
+                webhook: Some(MonitorWebhookParams::default()),
+                email: Some(MonitorEmailParams::default()),
+                ..MonitorCreateParams::topic("q")
+            }),
+        ),
+        // The update webhook is left out: the spec requires its url, but the server also takes
+        // rotate_secret alone (see testdata/known_diffs.json).
+        (
+            "PATCH /monitors/{id}",
+            v(&MonitorUpdateParams {
+                topic: Some(MonitorTopicUpdate::default()),
+                page: Some(MonitorPageUpdate::default()),
+                schedule: Some(MonitorSchedule::default()),
+                email: Patch::Set(MonitorEmailParams::default()),
+                ..Default::default()
+            }),
+        ),
     ]
 }
 
@@ -987,6 +1196,10 @@ fn minimal_requests_send_required_fields() {
     }
     assert!(missing.is_empty(), "{missing:#?}");
     let paths: BTreeSet<&str> = minimal_requests().into_iter().map(|(p, _)| p).collect();
-    let all: BTreeSet<&str> = contract_table().values().map(|(p, _)| *p).collect();
+    let all: BTreeSet<&str> = contract_table()
+        .values()
+        .map(|(p, _)| *p)
+        .filter(|p| has_request_body(&spec, p))
+        .collect();
     assert_eq!(paths, all, "every method needs a minimal request");
 }

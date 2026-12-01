@@ -14,6 +14,7 @@ use crate::embedding::{
 use crate::error::Error;
 use crate::extract::{ExtractParams, ExtractResponse};
 use crate::image_search::{ImageSearchParams, ImageSearchResponse};
+use crate::monitors::*;
 use crate::news_search::{NewsSearchParams, NewsSearchResponse};
 use crate::place_search::{PlaceSearchParams, PlaceSearchResponse};
 use crate::pulse_search::{PulseSearchParams, PulseSearchResponse};
@@ -40,6 +41,7 @@ macro_rules! resource {
                 self
             }
 
+            #[allow(dead_code)] // MonitorsResource sends through its own helper
             async fn call<P, D, M>(&self, path: &str, params: &P, default_timeout: Duration) -> Result<Response<D, M>, Error>
             where
                 P: Params,
@@ -327,5 +329,191 @@ mod tests {
         let got = t.lock().unwrap().clone();
         assert_eq!(got[..6], [Duration::from_secs(3); 6]);
         assert_eq!(got[6..], [Duration::from_secs(7); 4]);
+    }
+}
+
+resource! {
+    /// The Monitor API: `client.monitors()`.
+    ///
+    /// `create`, `update`, `delete` and `trigger` are retried only on HTTP 429 or a failure to
+    /// connect: the API has no idempotency key, so a repeated `create` could add a second monitor.
+    /// After a timeout or a 5xx on one of them, check with `get` or `list` before trying again.
+    MonitorsResource, monitors
+}
+
+/// The body of a request that sends none.
+#[derive(serde::Serialize)]
+struct NoBody;
+
+impl Params for NoBody {
+    fn validate(&self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl MonitorsResource<'_> {
+    async fn send<P, D>(
+        &self,
+        method: reqwest::Method,
+        segments: &[&str],
+        query: &[(&str, String)],
+        body: Option<&P>,
+        idempotent: bool,
+    ) -> Result<Response<D, serde_json::Value>, Error>
+    where
+        P: Params,
+        Response<D, serde_json::Value>: DeserializeOwned,
+    {
+        let (mut resp, raw, header_id) = self
+            .client
+            .request::<P, Response<D, serde_json::Value>>(
+                method,
+                segments,
+                query,
+                body,
+                idempotent,
+                self.options.as_ref(),
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
+        if resp.request_id.is_empty() {
+            resp.request_id = header_id.unwrap_or_default();
+        }
+        Ok(resp.with_raw(raw))
+    }
+
+    /// Creates a monitor (`POST /monitors`). The first run starts right away; its id is
+    /// `data.first_run_id`. A webhook's signing secret is in `data.webhook.secret` and is not shown again.
+    pub async fn create(
+        &self,
+        params: &MonitorCreateParams,
+    ) -> Result<MonitorCreateResponse, Error> {
+        self.send(
+            reqwest::Method::POST,
+            &["monitors"],
+            &[],
+            Some(params),
+            false,
+        )
+        .await
+    }
+
+    /// One page of monitors (`GET /monitors`).
+    pub async fn list(&self, params: &MonitorListParams) -> Result<MonitorListResponse, Error> {
+        let query = params.query()?;
+        self.send::<NoBody, _>(reqwest::Method::GET, &["monitors"], &query, None, true)
+            .await
+    }
+
+    /// A monitor (`GET /monitors/{id}`).
+    pub async fn get(&self, monitor_id: &str) -> Result<MonitorGetResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        self.send::<NoBody, _>(
+            reqwest::Method::GET,
+            &["monitors", monitor_id],
+            &[],
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Changes a monitor (`PATCH /monitors/{id}`); only the fields set in `params` are sent.
+    pub async fn update(
+        &self,
+        monitor_id: &str,
+        params: &MonitorUpdateParams,
+    ) -> Result<MonitorUpdateResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        self.send(
+            reqwest::Method::PATCH,
+            &["monitors", monitor_id],
+            &[],
+            Some(params),
+            false,
+        )
+        .await
+    }
+
+    /// Deletes a monitor and its history (`DELETE /monitors/{id}`); it can't be undone.
+    pub async fn delete(&self, monitor_id: &str) -> Result<MonitorDeleteResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        self.send::<NoBody, _>(
+            reqwest::Method::DELETE,
+            &["monitors", monitor_id],
+            &[],
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// Starts a run now (`POST /monitors/{id}/trigger`). [`ApiError::code`](crate::ApiError::code)
+    /// is `409101` while a run is in progress, `409103` when the monitor is paused, and `429101`
+    /// within 3 seconds of the last trigger.
+    pub async fn trigger(&self, monitor_id: &str) -> Result<MonitorTriggerResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        self.send::<NoBody, _>(
+            reqwest::Method::POST,
+            &["monitors", monitor_id, "trigger"],
+            &[],
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// One page of a monitor's runs (`GET /monitors/{id}/runs`).
+    pub async fn list_runs(
+        &self,
+        monitor_id: &str,
+        params: &MonitorListRunsParams,
+    ) -> Result<MonitorRunListResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        let query = params.query()?;
+        self.send::<NoBody, _>(
+            reqwest::Method::GET,
+            &["monitors", monitor_id, "runs"],
+            &query,
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// A run with its items (`GET /monitors/{id}/runs/{run_id}`).
+    pub async fn get_run(
+        &self,
+        monitor_id: &str,
+        run_id: &str,
+    ) -> Result<MonitorRunResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        check_id("run_id", run_id)?;
+        self.send::<NoBody, _>(
+            reqwest::Method::GET,
+            &["monitors", monitor_id, "runs", run_id],
+            &[],
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// One page of a monitor's notified events (`GET /monitors/{id}/events`).
+    pub async fn list_events(
+        &self,
+        monitor_id: &str,
+        params: &MonitorListEventsParams,
+    ) -> Result<MonitorEventListResponse, Error> {
+        check_id("monitor_id", monitor_id)?;
+        let query = params.query()?;
+        self.send::<NoBody, _>(
+            reqwest::Method::GET,
+            &["monitors", monitor_id, "events"],
+            &query,
+            None,
+            true,
+        )
+        .await
     }
 }

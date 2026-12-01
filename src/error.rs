@@ -6,7 +6,7 @@ use bytes::Bytes;
 ///
 /// A request that reached the API and failed is an [`Error::Api`]; inspect the [`ApiError`] for the
 /// status, code and message. Invalid input is reported as [`Error::Validation`] before anything is sent.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The API answered with a non-2xx status, or with a 2xx body that is not a successful envelope.
@@ -49,6 +49,37 @@ pub enum Error {
         /// The request ID, from the `x-request-id` header or the body.
         request_id: Option<String>,
     },
+}
+
+// A successful body that did not decode can hold a Monitor webhook secret, so Debug shows its size only.
+impl std::fmt::Debug for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Api(e) => f.debug_tuple("Api").field(e).finish(),
+            Error::Timeout { timeout } => {
+                f.debug_struct("Timeout").field("timeout", timeout).finish()
+            }
+            Error::Connection { source } => f
+                .debug_struct("Connection")
+                .field("source", source)
+                .finish(),
+            Error::Validation { field, message } => f
+                .debug_struct("Validation")
+                .field("field", field)
+                .field("message", message)
+                .finish(),
+            Error::Decode {
+                source,
+                body,
+                request_id,
+            } => f
+                .debug_struct("Decode")
+                .field("source", source)
+                .field("body", &format_args!("<{} bytes>", body.len()))
+                .field("request_id", request_id)
+                .finish(),
+        }
+    }
 }
 
 impl Error {
