@@ -98,18 +98,26 @@ fn compare_with(
     diffs: &mut Vec<String>,
 ) {
     let schema = resolve(spec, schema);
-    let want = schema.get("type").and_then(Value::as_str).unwrap_or("");
-    // The kind of value first: an array where the spec has a string (or the reverse) is drift too
-    let ok = match want {
-        "object" => value.is_object(),
-        "array" => value.is_array(),
-        "string" => value.is_string(),
-        "integer" => value.is_i64() || value.is_u64(),
-        "number" => value.is_number(),
-        "boolean" => value.is_boolean(),
-        _ => true,
+    // `type` is a name or, for a nullable field, a list of names
+    let want: Vec<&str> = match schema.get("type") {
+        Some(Value::String(t)) => vec![t.as_str()],
+        Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
     };
+    // The kind of value first: an array where the spec has a string (or the reverse) is drift too
+    let ok = want.is_empty()
+        || want.iter().any(|t| match *t {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.is_number(),
+            "boolean" => value.is_boolean(),
+            "null" => value.is_null(),
+            _ => true,
+        });
     if !ok {
+        let want = want.join(" or ");
         if check != Scope::Coverage {
             diffs.push(format!("{at}: the spec says {want}, the SDK sends {value}"));
         }
@@ -511,6 +519,32 @@ fn request_fields_match_spec() {
     );
 }
 
+// Patch::Null must be a value the spec allows, or clearing a field gets a 400.
+#[test]
+fn null_patch_fields_match_spec() {
+    let spec = spec();
+    let body = serde_json::to_value(MonitorUpdateParams {
+        name: Patch::Null,
+        condition: Patch::Null,
+        webhook: Patch::Null,
+        email: Patch::Null,
+        metadata: Patch::Null,
+        ..Default::default()
+    })
+    .unwrap();
+    let schema = request_schema(&spec, "PATCH /monitors/{id}");
+    let mut diffs = Vec::new();
+    compare_with(
+        &spec,
+        &schema,
+        &body,
+        "MonitorUpdateRequest",
+        Scope::Values,
+        &mut diffs,
+    );
+    assert!(diffs.is_empty(), "null is not allowed:\n{diffs:#?}");
+}
+
 /// The values of the property at `path` (dots between levels) of a request schema, from `enum` or `items.enum`.
 fn spec_enum(spec: &Value, schema: &str, path: &str) -> Vec<String> {
     let mut node = resolve(spec, &spec["components"]["schemas"][schema]);
@@ -579,6 +613,11 @@ fn enum_values_match_spec() {
         ("BusinessSearchRequest", "time_basis", strs(TimeBasis::ALL)),
         ("BusinessSearchRequest", "time_range", strs(TimeRange::ALL)),
         ("BusinessSearchRequest", "language", strs(Language::ALL)),
+        (
+            "BusinessSearchRequest",
+            "records.sources",
+            strs(BusinessRecordSource::ALL),
+        ),
         ("PulseSearchRequest", "mode", strs(PulseMode::ALL)),
         ("PulseSearchRequest", "safesearch", strs(Safesearch::ALL)),
         (

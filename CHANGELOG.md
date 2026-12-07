@@ -7,7 +7,7 @@ Request and response types now match the public API reference of 2026-12-07; `te
 ### Breaking
 
 - `PlaceCardOptions::max_reviews` is removed: the API reference does not document it.
-- `MonitorListRunsParams::only_changes` is replaced by `only_changed` (runs with changes, `items_changed` greater than 0) and `only_notified` (runs that generated events, `items_notified` greater than 0). The old filter returned the runs `only_notified` returns now.
+- `MonitorListRunsParams::only_changes` is replaced by `only_changed` (runs with changes, `items_changed` greater than 0) and `only_notified` (runs that generated events, `items_notified` greater than 0). Until 2026-12-03 the server applied `only_changes` as `only_notified` does now; since then it treats it as `only_changed`.
 - `MonitorUpdateParams::name` is a `Patch<String>`: write `Patch::Set(name)` where you wrote `Some(name)`. `Patch::Null` or an empty string regenerates the name.
 
 ### Added
