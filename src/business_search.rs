@@ -54,10 +54,10 @@ pub struct BusinessSearchParams {
     /// The number of results.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
-    /// Only results from these domains.
+    /// Only results from these domains; entity cards and records are not filtered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub include_domains: Vec<String>,
-    /// No results from these domains.
+    /// No results from these domains; entity cards and records are not filtered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_domains: Vec<String>,
     /// Which date the time filters apply to.
@@ -72,7 +72,7 @@ pub struct BusinessSearchParams {
     /// The end of a time window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_time: Option<String>,
-    /// Result languages.
+    /// Result languages; entity cards and records are not filtered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub language: Vec<Language>,
     /// Highlight options.
