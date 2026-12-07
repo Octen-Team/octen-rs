@@ -180,7 +180,8 @@ async fn m7_list_runs() {
     let params = MonitorListRunsParams {
         status: Some(MonitorRunStatus::Completed),
         order_by: Some(MonitorOrder::TimeAsc),
-        only_changes: Some(true),
+        only_changed: Some(true),
+        only_notified: Some(false),
         limit: Some(10),
         cursor: Some("c".into()),
     };
@@ -190,7 +191,7 @@ async fn m7_list_runs() {
         seen(&server).await,
         vec![get(
             "GET",
-            "/monitors/mon_1/runs?status=completed&order_by=time_asc&only_changes=true&limit=10&cursor=c"
+            "/monitors/mon_1/runs?status=completed&order_by=time_asc&only_changed=true&only_notified=false&limit=10&cursor=c"
         )]
     );
 }
@@ -242,10 +243,34 @@ async fn t_update_tri_state() {
         (
             "T1",
             MonitorUpdateParams {
-                name: Some("x".into()),
+                name: Patch::Set("x".into()),
                 ..Default::default()
             },
             r#"{"name":"x"}"#,
+        ),
+        (
+            "name null regenerates it",
+            MonitorUpdateParams {
+                name: Patch::Null,
+                ..Default::default()
+            },
+            r#"{"name":null}"#,
+        ),
+        (
+            "name empty regenerates it",
+            MonitorUpdateParams {
+                name: Patch::Set(String::new()),
+                ..Default::default()
+            },
+            r#"{"name":""}"#,
+        ),
+        (
+            "type",
+            MonitorUpdateParams {
+                kind: Some(MonitorType::Page),
+                ..Default::default()
+            },
+            r#"{"type":"page"}"#,
         ),
         (
             "T2",
@@ -354,7 +379,7 @@ async fn t_update_tri_state() {
             "every top-level field",
             MonitorUpdateParams {
                 status: Some(MonitorStatus::Active),
-                name: Some("n".into()),
+                name: Patch::Set("n".into()),
                 condition: Patch::Set("c".into()),
                 page: Some(MonitorPageUpdate {
                     urls: Some(vec!["https://example.com/".into()]),

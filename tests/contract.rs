@@ -275,6 +275,11 @@ fn full_requests() -> Vec<(&'static str, Value)> {
             max_activities: Some(3),
             max_news: Some(4),
         }),
+        records: Some(BusinessRecordOptions {
+            enable: Some(true),
+            count: Some(2),
+            sources: vec![BusinessRecordSource::Edgar],
+        }),
     };
     let pulse = PulseSearchParams {
         query: "q".into(),
@@ -287,10 +292,7 @@ fn full_requests() -> Vec<(&'static str, Value)> {
     };
     let place = PlaceSearchParams {
         query: "q".into(),
-        places: Some(PlaceCardOptions {
-            count: Some(3),
-            max_reviews: Some(2),
-        }),
+        places: Some(PlaceCardOptions { count: Some(3) }),
         web_search: Some(PlaceWebSearchOptions {
             enable: Some(true),
             count: Some(3),
@@ -432,7 +434,8 @@ fn full_requests() -> Vec<(&'static str, Value)> {
     };
     let monitor_update = MonitorUpdateParams {
         status: Some(MonitorStatus::Paused),
-        name: s("n"),
+        name: Patch::Set("n".into()),
+        kind: Some(MonitorType::Topic),
         condition: Patch::Set("c".into()),
         topic: Some(MonitorTopicUpdate {
             query: s("q"),

@@ -15,9 +15,6 @@ pub struct PlaceCardOptions {
     /// The number of places.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
-    /// The most reviews per place.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_reviews: Option<i64>,
 }
 
 /// Options for the web search that accompanies a Place Search.

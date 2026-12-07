@@ -371,15 +371,19 @@ pub struct MonitorWebhookUpdate {
 }
 
 /// The request of `monitors().update`; only the fields you set are sent.
-/// [`Patch::Null`] clears `condition`, `webhook`, `email` or `metadata`.
+/// [`Patch::Null`] clears `condition`, `webhook`, `email` or `metadata`, and regenerates `name`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct MonitorUpdateParams {
     /// `paused` stops scheduled runs and `active` resumes them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<MonitorStatus>,
-    /// A new name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    /// A new name; [`Patch::Null`] or an empty string regenerates it from the updated settings.
+    #[serde(skip_serializing_if = "Patch::is_unchanged")]
+    pub name: Patch<String>,
+    /// The monitor type, which can't be changed: the current type has no effect and a different
+    /// one returns `400100`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MonitorType>,
     /// The condition.
     #[serde(skip_serializing_if = "Patch::is_unchanged")]
     pub condition: Patch<String>,
@@ -440,7 +444,7 @@ impl Params for MonitorUpdateParams {
             check_emails(&e.to)?;
         }
         check_common(
-            self.name.as_deref(),
+            self.name.value().map(String::as_str),
             self.condition.value().map(String::as_str),
             self.metadata.value(),
         )
@@ -497,8 +501,10 @@ pub struct MonitorListRunsParams {
     pub status: Option<MonitorRunStatus>,
     /// Newest first (the default) or oldest first.
     pub order_by: Option<MonitorOrder>,
-    /// Only runs that produced events.
-    pub only_changes: Option<bool>,
+    /// Only runs with changes (`items_changed` greater than 0).
+    pub only_changed: Option<bool>,
+    /// Only runs that generated events (`items_notified` greater than 0).
+    pub only_notified: Option<bool>,
     /// 1 to 100 runs per page (20 by default).
     pub limit: Option<i64>,
     /// The `next_cursor` of the previous page.
@@ -513,8 +519,13 @@ impl MonitorListRunsParams {
         push(&mut q, "order_by", self.order_by.map(|s| s.to_string()));
         push(
             &mut q,
-            "only_changes",
-            self.only_changes.map(|v| v.to_string()),
+            "only_changed",
+            self.only_changed.map(|v| v.to_string()),
+        );
+        push(
+            &mut q,
+            "only_notified",
+            self.only_notified.map(|v| v.to_string()),
         );
         push(&mut q, "limit", self.limit.map(|v| v.to_string()));
         push(&mut q, "cursor", self.cursor.clone());
@@ -912,6 +923,8 @@ response_struct! {
         urls: Vec<String>,
         /// The last run.
         last_run: MonitorLastRun,
+        /// Why the monitor is paused: `user` (manually), `fetch_failed` (automatically, after repeated failures), or `insufficient_balance` (automatically, for low balance).
+        pause_reason: String,
     }
 }
 
@@ -952,7 +965,7 @@ response_struct! {
         metadata: BTreeMap<String, String>,
         /// `active` or `paused`.
         status: String,
-        /// Why the monitor is paused: `user` (manually), `fetch_failed` or `judge_failed` (automatically, after repeated failures), or `insufficient_balance` (automatically, for low balance).
+        /// Why the monitor is paused: `user` (manually), `fetch_failed` (automatically, after repeated failures), or `insufficient_balance` (automatically, for low balance).
         pause_reason: String,
         /// The next scheduled run.
         next_run_at: String,
@@ -1000,7 +1013,7 @@ response_struct! {
         metadata: BTreeMap<String, String>,
         /// `active` or `paused`.
         status: String,
-        /// Why the monitor is paused: `user` (manually), `fetch_failed` or `judge_failed` (automatically, after repeated failures), or `insufficient_balance` (automatically, for low balance).
+        /// Why the monitor is paused: `user` (manually), `fetch_failed` (automatically, after repeated failures), or `insufficient_balance` (automatically, for low balance).
         pause_reason: String,
         /// The next scheduled run.
         next_run_at: String,
@@ -1062,7 +1075,7 @@ response_struct! {
         finished_at: String,
         /// Why the run was skipped: `overlap` (the previous run is still going), `paused` (the monitor is paused), `insufficient_balance` (low balance), or `stale` (waited in the queue for over 1 hour while the system was busy).
         skip_reason: String,
-        /// The error code, such as `fetch_failed`, `judge_failed`, or `timeout`.
+        /// The error code, such as `fetch_failed`, `judge_failed`, `timeout`, or `internal_error`.
         error_code: String,
         /// Number of results or pages checked, excluding URLs that failed to fetch.
         items_total: i64,
@@ -1106,7 +1119,7 @@ response_struct! {
         finished_at: String,
         /// Why the run was skipped: `overlap` (the previous run is still going), `paused` (the monitor is paused), `insufficient_balance` (low balance), or `stale` (waited in the queue for over 1 hour while the system was busy).
         skip_reason: String,
-        /// The error code, such as `fetch_failed`, `judge_failed`, or `timeout`.
+        /// The error code, such as `fetch_failed`, `judge_failed`, `timeout`, or `internal_error`.
         error_code: String,
         /// Number of results or pages checked, excluding URLs that failed to fetch.
         items_total: i64,
@@ -1168,6 +1181,9 @@ response_struct! {
     MonitorRunItemRule {
         /// Whether the condition is met.
         satisfied: bool,
+        /// Why the condition couldn't be evaluated, such as `missing_field` or `eval_error`; `satisfied`
+        /// then keeps the previous run's result, or is `false` if there isn't one.
+        unknown: String,
     }
 }
 
@@ -1415,7 +1431,8 @@ mod tests {
         let runs = MonitorListRunsParams {
             status: Some(MonitorRunStatus::Queued),
             order_by: Some(MonitorOrder::TimeAsc),
-            only_changes: Some(true),
+            only_changed: Some(true),
+            only_notified: Some(true),
             limit: Some(1),
             cursor: Some("c".into()),
         };
