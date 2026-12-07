@@ -6,8 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::client::Params;
 use crate::error::Error;
 use crate::types::{
-    require_query, response_struct, FullContentOptions, HighlightOptions, Language, Response,
-    TimeBasis, TimeRange, WebResult,
+    require_query, response_struct, string_enum, FullContentOptions, HighlightOptions, Language,
+    Response, TimeBasis, TimeRange, WebResult,
 };
 
 /// Entity card options of a Business Search.
@@ -27,6 +27,25 @@ pub struct BusinessEntityOptions {
     pub max_news: Option<i64>,
 }
 
+string_enum! {
+    /// A data source of records: `edgar` (SEC EDGAR filings).
+    BusinessRecordSource { Edgar = "edgar" }
+}
+
+/// Record options of a Business Search: passages from SEC filings that match the query.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BusinessRecordOptions {
+    /// Whether to return records; the server default is `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable: Option<bool>,
+    /// The most records to return, from 1 to 20.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    /// The sources to search; empty searches every available source.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<BusinessRecordSource>,
+}
+
 /// The request of Business Search.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BusinessSearchParams {
@@ -35,10 +54,10 @@ pub struct BusinessSearchParams {
     /// The number of results.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
-    /// Only results from these domains.
+    /// Only results from these domains; entity cards and records are not filtered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub include_domains: Vec<String>,
-    /// No results from these domains.
+    /// No results from these domains; entity cards and records are not filtered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_domains: Vec<String>,
     /// Which date the time filters apply to.
@@ -53,7 +72,7 @@ pub struct BusinessSearchParams {
     /// The end of a time window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_time: Option<String>,
-    /// Result languages.
+    /// Result languages; entity cards and records are not filtered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub language: Vec<Language>,
     /// Highlight options.
@@ -65,6 +84,9 @@ pub struct BusinessSearchParams {
     /// Entity card options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entities: Option<BusinessEntityOptions>,
+    /// Record options.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub records: Option<BusinessRecordOptions>,
 }
 
 impl BusinessSearchParams {
@@ -319,6 +341,52 @@ impl Serialize for BusinessEntity {
 }
 
 response_struct! {
+    /// The identifiers of a company in a filing.
+    BusinessRecordIdentifiers {
+        /// The SEC Central Index Key.
+        sec_cik: String,
+        /// The stock ticker, for listed companies.
+        stock_ticker: String,
+    }
+}
+
+response_struct! {
+    /// A company or person in a filing.
+    BusinessRecordEntity {
+        /// `company` or `person`.
+        r#type: String,
+        /// `issuer` (issued the securities) or `filer` (filed it).
+        role: String,
+        /// The company or person name.
+        name: String,
+        /// The company identifiers; only when `type` is `company`.
+        identifiers: BusinessRecordIdentifiers,
+    }
+}
+
+response_struct! {
+    /// A record: a passage from a filing.
+    BusinessRecord {
+        /// The data source, such as `edgar`.
+        source: String,
+        /// The title of the filing.
+        title: String,
+        /// The URL of the original filing.
+        url: String,
+        /// Query-relevant highlight snippets; only when highlight is enabled.
+        highlight: String,
+        /// The full raw page content; only when full content is enabled.
+        full_content: String,
+        /// When the SEC accepted the filing, in ISO 8601.
+        time_published: String,
+        /// The companies and people the filing involves.
+        entities: Vec<BusinessRecordEntity>,
+        /// Key facts from the passage; the fields vary by form type and passage.
+        facts: serde_json::Map<String, serde_json::Value>,
+    }
+}
+
+response_struct! {
     /// The data of a Business Search response.
     BusinessSearchData {
         /// The query that was run.
@@ -327,6 +395,8 @@ response_struct! {
         results: Vec<WebResult>,
         /// The entity cards.
         entities: Vec<BusinessEntity>,
+        /// Passages from SEC filings; only when records are enabled. Not deduplicated against `results`.
+        records: Vec<BusinessRecord>,
     }
 }
 

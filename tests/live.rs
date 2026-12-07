@@ -105,10 +105,7 @@ async fn live_pulse_search() {
 #[ignore = "calls the production API"]
 async fn live_place_search() {
     let p = PlaceSearchParams {
-        places: Some(PlaceCardOptions {
-            count: Some(1),
-            ..Default::default()
-        }),
+        places: Some(PlaceCardOptions { count: Some(1) }),
         web_search: Some(PlaceWebSearchOptions {
             enable: Some(false),
             ..Default::default()
