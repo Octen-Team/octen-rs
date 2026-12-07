@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+Request and response types now match the public API reference of 2026-12-07; `testdata/openapi.json` is that spec.
+
+### Breaking
+
+- `PlaceCardOptions::max_reviews` is removed: the API reference does not document it.
+- `MonitorListRunsParams::only_changes` is replaced by `only_changed` (runs with changes, `items_changed` greater than 0) and `only_notified` (runs that generated events, `items_notified` greater than 0). The old filter returned the runs `only_notified` returns now.
+- `MonitorUpdateParams::name` is a `Patch<String>`: write `Patch::Set(name)` where you wrote `Some(name)`. `Patch::Null` or an empty string regenerates the name.
+
+### Added
+
+- Business Search `records`: `BusinessRecordOptions` (`enable`, `count` from 1 to 20, `sources`) on the request, and `data.records` (`BusinessRecord`, `BusinessRecordEntity`, `BusinessRecordIdentifiers`) on the response.
+- `MonitorUpdateParams::kind`, sent as `type`. The type can't be changed: the current type has no effect and a different one returns `400100`.
+- `MonitorListItem::pause_reason` and `MonitorRunItemRule::unknown`.
+
 ## 0.2.0
 
 - New: `client.monitors()`, the Monitor API, with all nine operations: `create` (`POST /monitors`), `list` (`GET /monitors`), `get`, `update` (`PATCH`), `delete`, `trigger` (`POST /monitors/{id}/trigger`), `list_runs`, `get_run` and `list_events`. Request and response types are checked against the public OpenAPI spec, and the list query parameters too.
