@@ -2,11 +2,12 @@
 
 Official Rust SDK for the [Octen](https://docs.octen.ai) API. It is asynchronous (Tokio), and needs Rust 1.85 or newer.
 
-It covers thirteen endpoints: Web Search, Web Search Premier, Broad Search, News Search, Business Search, Pulse Search, Place Search, Image Search, Video Search (invite-only beta), Design Search, Extract, Embedding and VL Embedding, plus the nine operations of the [Monitor API](#monitor-api) and webhook signature verification.
+It covers thirteen endpoints: Web Search, Web Search Premier, Broad Search, News Search, Business Search, Pulse Search, Place Search, Image Search, Video Search (invite-only beta), Design Search, Extract, Embedding and VL Embedding, plus the [Search Agent API](#search-agent-api), the nine operations of the [Monitor API](#monitor-api) and webhook signature verification.
 
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Methods](#methods)
+- [Search Agent API](#search-agent-api)
 - [Monitor API](#monitor-api)
 - [Client options](#client-options)
 - [Local validation](#local-validation)
@@ -161,6 +162,52 @@ Notes on individual endpoints:
 - **Extract.** A call can succeed while some URLs fail (`status` is `failed` with an `error_message`); failed URLs are not billed. With `query`, each result carries `highlights` instead of `full_content`. `mode` is `Standard` (the default), `Advanced` (slower, more expensive, for pages that are hard to reach) or `Auto`; `resolved_mode` is the mode a URL is billed at, and `meta.usage.successful_by_mode` counts them. The body's `timeout` (1 to 60 s, 30 by default) bounds each URL on the server; it is not the HTTP timeout, which the SDK derives from it (see [Retries and timeouts](#retries-and-timeouts)).
 - **Embedding.** `results[i].index` is the position in `input`. Texts longer than 10,000 characters are cut by the server, which says so in `meta.warning`.
 - **VL Embedding.** The server must be able to fetch an image or video URL; when it cannot, it answers with a 400 (`Invalid params.` or `Video is not reachable`). A long video can take longer than the default 30 s: set a timeout for that call. Each result's `result_type` is `vl` or `fusion`, returned as sent.
+
+## Search Agent API
+
+The Search Agent answers a question with cited sources, as Markdown or as JSON that matches your schema. `create` submits a task and returns its `task_id` right away; `get` reads the task until `status` is `succeeded`, `failed` or `cancelled`.
+
+```rust,no_run
+use octen::*;
+
+# async fn run(client: Client) -> Result<(), Error> {
+let question = SearchAgentMessage::new(SearchAgentRole::User, "Who won the 2025 Nobel Prize in Physics?");
+let task = client
+    .search_agent()
+    .create(&SearchAgentCreateParams {
+        tier: Some(SearchAgentTier::Low),
+        ..SearchAgentCreateParams::new(vec![question])
+    })
+    .await?;
+let id = task.task_id.unwrap_or_default();
+let mut result = client.search_agent().get(&id).await?;
+while matches!(result.status.as_deref(), Some("queued" | "running")) {
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    result = client.search_agent().get(&id).await?;
+}
+let answer = result.choices.as_deref().unwrap_or_default().first().and_then(|c| c.message.as_ref());
+match answer {
+    Some(message) => {
+        println!("{}", message.content.as_deref().unwrap_or_default());
+        for a in message.annotations.as_deref().unwrap_or_default() {
+            println!("{:?}", a.url_citation.as_ref().and_then(|c| c.url.as_deref()));
+        }
+    }
+    None => println!("{:?} {:?}", result.status, result.error),
+}
+# Ok(()) }
+```
+
+- `tier`: `Auto` (the API default, billed by actual usage), `Low`, `Medium` or `High` (more search depth, cost and time in that order).
+- `response_format: Some(SearchAgentResponseFormat::JsonSchema { schema })` returns the answer as JSON text in `message.content`; `schema` must have a top-level `"type": "object"`.
+- `previous_task_id: Some(id)` asks a follow-up in the same conversation.
+- A message's content is a string or a `Vec<SearchAgentTextContentBlock>`.
+- `create` is retried only on HTTP 429 or a failure to connect, since each call starts a new task. An unknown or expired task id is an `Error::Api` with status 404.
+
+| Method | Endpoint |
+|---|---|
+| `search_agent().create(&params)` | `POST /v1/agent` |
+| `search_agent().get(task_id)` | `GET /v1/agent/{task_id}` |
 
 ## Monitor API
 
@@ -320,6 +367,7 @@ Behaviour matches the Python (`octen-py` 0.13.1), TypeScript and Go SDKs, with t
 | Cancellation | — | `AbortSignal` / `context.Context` | Drop the future |
 | Blocking client | Yes | — | No; asynchronous only |
 | Clearing a field in a Monitor update | `None` (leave it out with the `NOT_GIVEN` default) | `null` / `octen.Null[T]()` | `Patch::Null` (`Patch::Unchanged` by default) |
+| Search Agent call | `client.search_agent.create(messages, tier=..., ...)` with keyword arguments | The request body as in the API reference | The request body as in the API reference; `role`, `tier` and `response_format` are typed |
 
 ## Versioning
 

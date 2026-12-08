@@ -2,6 +2,7 @@
 //! `OCTEN_LIVE=1 OCTEN_API_KEY=… cargo test --test live -- --ignored --test-threads=1`. Without
 //! OCTEN_LIVE=1 and a key they fail rather than pass, so a run cannot succeed without calling the API.
 //! Video Search is an invite-only beta: its test also needs OCTEN_LIVE_VIDEO=1 and a key with access.
+//! The Search Agent tests also need OCTEN_LIVE_SEARCH_AGENT=1.
 
 use std::time::Instant;
 
@@ -864,4 +865,99 @@ async fn live_monitors_lifecycle() {
     );
     outcome.unwrap();
     assert!(failed.is_empty(), "cleanup failed: {failed:?}");
+}
+
+// Search Agent tasks are billed per task, so they also need OCTEN_LIVE_SEARCH_AGENT=1.
+fn search_agent_client() -> Client {
+    let c = live_client();
+    assert!(
+        std::env::var("OCTEN_LIVE_SEARCH_AGENT").as_deref() == Ok("1"),
+        "the Search Agent live tests also need OCTEN_LIVE_SEARCH_AGENT=1"
+    );
+    c
+}
+
+fn nobel_question() -> SearchAgentCreateParams {
+    SearchAgentCreateParams {
+        tier: Some(SearchAgentTier::Low),
+        ..SearchAgentCreateParams::new(vec![SearchAgentMessage::new(
+            SearchAgentRole::User,
+            "Who won the 2025 Nobel Prize in Physics?",
+        )])
+    }
+}
+
+async fn wait_for_task(c: &Client, task_id: &str) -> SearchAgentTask {
+    let deadline = Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        let task = c.search_agent().get(task_id).await.unwrap();
+        if !matches!(task.status.as_deref(), Some("queued" | "running"))
+            || Instant::now() > deadline
+        {
+            return task;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
+fn answer(task: &SearchAgentTask) -> &SearchAgentAnswer {
+    assert_eq!(
+        task.status.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        task.error
+    );
+    task.choices.as_deref().unwrap_or_default()[0]
+        .message
+        .as_ref()
+        .expect("no message")
+}
+
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_search_agent_answers_with_citations() {
+    let c = search_agent_client();
+    let created = c.search_agent().create(&nobel_question()).await.unwrap();
+    assert_eq!(created.status.as_deref(), Some("queued"));
+    println!("request_id={}", created.request_id);
+    let task = wait_for_task(&c, created.task_id.as_deref().unwrap()).await;
+    let message = answer(&task);
+    assert!(!message.content.as_deref().unwrap_or_default().is_empty());
+    assert!(!message
+        .annotations
+        .as_deref()
+        .unwrap_or_default()
+        .is_empty());
+    assert_eq!(
+        task.meta.as_ref().and_then(|m| m.billed_tier.as_deref()),
+        Some("low")
+    );
+    let err = c
+        .search_agent()
+        .get("agent-00000000000000000000000000000000")
+        .await
+        .unwrap_err();
+    assert_eq!(err.as_api().map(|a| a.status), Some(404));
+}
+
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_search_agent_answers_as_json() {
+    let c = search_agent_client();
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"laureates": {"type": "array", "items": {"type": "string"}}},
+        "required": ["laureates"]
+    });
+    let params = SearchAgentCreateParams {
+        response_format: Some(SearchAgentResponseFormat::JsonSchema {
+            schema: schema.as_object().unwrap().clone(),
+        }),
+        ..nobel_question()
+    };
+    let created = c.search_agent().create(&params).await.unwrap();
+    let task = wait_for_task(&c, created.task_id.as_deref().unwrap()).await;
+    let content = answer(&task).content.clone().unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&content).unwrap();
+    assert!(v["laureates"].is_array(), "{content}");
 }

@@ -16,6 +16,7 @@ mod pulse_search;
 mod resources;
 mod retry;
 mod search;
+mod search_agent;
 mod transport;
 mod types;
 mod video_search;
@@ -35,6 +36,7 @@ pub use place_search::*;
 pub use pulse_search::*;
 pub use resources::*;
 pub use search::*;
+pub use search_agent::*;
 pub use types::{
     Format, FullContentOptions, HighlightOptions, Language, Response, ResultImage, ResultType,
     Safesearch, TimeBasis, TimeRange, WebResult,

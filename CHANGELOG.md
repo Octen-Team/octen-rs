@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- `client.search_agent()`, the Search Agent API: `create` (`POST /v1/agent`) submits a task with `messages`, `tier`, `response_format` and `previous_task_id`, and `get` (`GET /v1/agent/{task_id}`) reads it. `create` is retried only on HTTP 429 or a failure to connect, since each call starts a new task. `create` checks locally that there is at least one message and that a `json_schema` schema has a top-level `type` of `object`. New types: `SearchAgentCreateParams`, `SearchAgentMessage`, `SearchAgentContent`, `SearchAgentTextContentBlock`, `SearchAgentResponseFormat`, `SearchAgentRole`, `SearchAgentTier`, `SearchAgentResponse` and `SearchAgentTask`.
+
 ## 0.3.0
 
 Request and response types now match the public API reference of 2026-12-07; `testdata/openapi.json` is that spec.

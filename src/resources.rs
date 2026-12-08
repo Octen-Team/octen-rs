@@ -19,6 +19,7 @@ use crate::news_search::{NewsSearchParams, NewsSearchResponse};
 use crate::place_search::{PlaceSearchParams, PlaceSearchResponse};
 use crate::pulse_search::{PulseSearchParams, PulseSearchResponse};
 use crate::search::{BroadSearchParams, BroadSearchResponse, SearchParams, SearchResponse};
+use crate::search_agent::{SearchAgentCreateParams, SearchAgentResponse, SearchAgentTask};
 use crate::types::Response;
 use crate::video_search::{VideoSearchParams, VideoSearchResponse};
 
@@ -329,6 +330,56 @@ mod tests {
         let got = t.lock().unwrap().clone();
         assert_eq!(got[..6], [Duration::from_secs(3); 6]);
         assert_eq!(got[6..], [Duration::from_secs(7); 4]);
+    }
+}
+
+resource! {
+    /// The Search Agent API: `client.search_agent()`.
+    ///
+    /// `create` is retried only on HTTP 429 or a failure to connect, since each call starts a new
+    /// billed task; `get` is a read and is retried like the search endpoints.
+    SearchAgentResource, search_agent
+}
+
+impl SearchAgentResource<'_> {
+    /// Submits a task (`POST /v1/agent`) and returns it queued. Read it with
+    /// [`get`](Self::get) until `status` is no longer `queued` or `running`.
+    pub async fn create(
+        &self,
+        params: &SearchAgentCreateParams,
+    ) -> Result<SearchAgentResponse, Error> {
+        let (resp, raw, header_id) = self
+            .client
+            .request::<_, SearchAgentResponse>(
+                reqwest::Method::POST,
+                &["v1", "agent"],
+                &[],
+                Some(params),
+                false,
+                self.options.as_ref(),
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
+        Ok(resp.with_raw(raw, header_id))
+    }
+
+    /// A task (`GET /v1/agent/{task_id}`). An unknown or expired id is an [`Error::Api`] with
+    /// status 404.
+    pub async fn get(&self, task_id: &str) -> Result<SearchAgentTask, Error> {
+        check_id("task_id", task_id)?;
+        let (resp, raw, header_id) = self
+            .client
+            .request::<NoBody, SearchAgentTask>(
+                reqwest::Method::GET,
+                &["v1", "agent", task_id],
+                &[],
+                None,
+                true,
+                self.options.as_ref(),
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
+        Ok(resp.with_raw(raw, header_id))
     }
 }
 

@@ -16,10 +16,18 @@ fn spec() -> Value {
     .unwrap()
 }
 
+/// The differences known_diffs.json excuses: a field only the SDK has, or with `"only_in": "spec"`,
+/// a spec field the SDK leaves out on purpose.
 fn known_diffs() -> BTreeSet<String> {
     let v: Vec<Value> = serde_json::from_str(include_str!("../testdata/known_diffs.json")).unwrap();
     v.iter()
-        .map(|d| d["path"].as_str().unwrap().to_owned())
+        .map(|d| {
+            let path = d["path"].as_str().unwrap();
+            match d["only_in"].as_str() {
+                Some("spec") => format!("{path}: in spec but not set by the SDK"),
+                _ => format!("{path}: in SDK but not in spec"),
+            }
+        })
         .collect()
 }
 
@@ -180,16 +188,12 @@ fn compare_with(
     }
 }
 
-/// The differences not excused by known_diffs.json; an entry there records a field the spec lacks,
-/// so it excuses only that, never a later mismatch at the same path.
+/// The differences not excused by known_diffs.json; an entry excuses only the difference it
+/// records, never a later mismatch at the same path.
 fn unexpected<'a>(diffs: &'a [String], known: &BTreeSet<String>) -> Vec<&'a str> {
     diffs
         .iter()
-        .filter(|d| {
-            !known
-                .iter()
-                .any(|k| **d == format!("{k}: in SDK but not in spec"))
-        })
+        .filter(|d| !known.contains(*d))
         .map(String::as_str)
         .collect()
 }
@@ -472,6 +476,20 @@ fn full_requests() -> Vec<(&'static str, Value)> {
         }),
         metadata: Patch::Set([("k".to_owned(), "v".to_owned())].into()),
     };
+    let agent = SearchAgentCreateParams {
+        messages: vec![
+            SearchAgentMessage::new(SearchAgentRole::System, "Answer briefly."),
+            SearchAgentMessage::new(
+                SearchAgentRole::User,
+                vec![SearchAgentTextContentBlock::new("q")],
+            ),
+        ],
+        previous_task_id: s("agent-1"),
+        tier: Some(SearchAgentTier::Low),
+        response_format: Some(SearchAgentResponseFormat::JsonSchema {
+            schema: json!({"type": "object"}).as_object().unwrap().clone(),
+        }),
+    };
     let v = |p: &dyn erased::Ser| p.to_value();
     vec![
         ("/monitors", v(&monitor)),
@@ -489,6 +507,7 @@ fn full_requests() -> Vec<(&'static str, Value)> {
         ("/extract", v(&extract)),
         ("/embedding", v(&embedding)),
         ("/vl-embedding", v(&vl)),
+        ("/v1/agent", v(&agent)),
     ]
 }
 
@@ -691,6 +710,35 @@ fn enum_values_match_spec() {
             "topic.output_schema.field_type",
             strs(MonitorFieldType::ALL),
         ),
+        ("SearchAgentRequest", "tier", strs(SearchAgentTier::ALL)),
+        (
+            "SearchAgentRequest",
+            "messages.role",
+            strs(SearchAgentRole::ALL),
+        ),
+        (
+            "SearchAgentTextContentBlock",
+            "type",
+            strs(SearchAgentContentType::ALL),
+        ),
+        (
+            "SearchAgentRequest",
+            "response_format.type",
+            [
+                SearchAgentResponseFormat::Text,
+                SearchAgentResponseFormat::JsonSchema {
+                    schema: Default::default(),
+                },
+            ]
+            .iter()
+            .map(|f| {
+                serde_json::to_value(f).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect(),
+        ),
     ];
     let mut diffs = Vec::new();
     for (schema, path, sdk) in cases {
@@ -843,6 +891,14 @@ fn contract_table() -> BTreeMap<&'static str, (&'static str, Check)> {
                 roundtrip::<MonitorEventListResponse>,
             ),
         ),
+        (
+            "search_agent().create",
+            ("/v1/agent", roundtrip::<SearchAgentResponse>),
+        ),
+        (
+            "search_agent().get",
+            ("GET /v1/agent/{task_id}", roundtrip::<SearchAgentTask>),
+        ),
     ])
 }
 
@@ -854,6 +910,10 @@ fn examples(spec: &Value, path: &str) -> Vec<(String, Value)> {
     }
     if let Some(map) = content.get("examples").and_then(Value::as_object) {
         for (name, ex) in map {
+            // The SDK does not stream: POST /v1/agent's stream chunk examples are another schema
+            if path == "/v1/agent" && name.starts_with("stream") {
+                continue;
+            }
             out.push((name.clone(), ex["value"].clone()));
         }
     }
@@ -982,6 +1042,8 @@ fn contract_table_covers_every_method() {
         "monitors().list_runs",
         "monitors().get_run",
         "monitors().list_events",
+        "search_agent().create",
+        "search_agent().get",
     ];
     let spec = spec();
     let table = contract_table();
@@ -1023,17 +1085,23 @@ fn compare_checks_every_array_element() {
 // A known difference excuses only what it records, a field missing from the spec, not later type drift.
 #[test]
 fn known_diffs_excuse_only_missing_fields() {
-    let known = BTreeSet::from(["A.b".to_owned()]);
+    let known = BTreeSet::from([
+        "A.b: in SDK but not in spec".to_owned(),
+        "A.s: in spec but not set by the SDK".to_owned(),
+    ]);
     let diffs = vec![
         "A.b: in SDK but not in spec".to_owned(),
         "A.b: the spec says string, the SDK sends 1".to_owned(),
         "A.c: in SDK but not in spec".to_owned(),
+        "A.s: in spec but not set by the SDK".to_owned(),
+        "A.t: in spec but not set by the SDK".to_owned(),
     ];
     assert_eq!(
         unexpected(&diffs, &known),
         vec![
             "A.b: the spec says string, the SDK sends 1",
-            "A.c: in SDK but not in spec"
+            "A.c: in SDK but not in spec",
+            "A.t: in spec but not set by the SDK"
         ]
     );
 }
@@ -1097,6 +1165,12 @@ fn minimal_requests() -> Vec<(&'static str, Value)> {
             v(&MonitorCreateParams::page(["https://a.com"])),
         ),
         ("PATCH /monitors/{id}", v(&MonitorUpdateParams::default())),
+        (
+            "/v1/agent",
+            v(&SearchAgentCreateParams::new(vec![
+                SearchAgentMessage::new(SearchAgentRole::User, "q"),
+            ])),
+        ),
     ]
 }
 
@@ -1244,4 +1318,18 @@ fn minimal_requests_send_required_fields() {
         .filter(|p| has_request_body(&spec, p))
         .collect();
     assert_eq!(paths, all, "every method needs a minimal request");
+}
+
+// create() refuses a json_schema whose schema is not an object; the spec states that rule only in prose.
+#[test]
+fn json_schema_object_rule_matches_spec() {
+    let spec = spec();
+    let desc = spec["components"]["schemas"]["SearchAgentResponseFormat"]["properties"]["schema"]
+        ["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        desc.contains("top-level `type` must be `object`"),
+        "the rule changed: {desc:?}"
+    );
 }
