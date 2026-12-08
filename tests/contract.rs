@@ -977,8 +977,23 @@ fn spec_response_schemas_decode() {
     let spec = spec();
     let mut problems = Vec::new();
     for (method, (path, check)) in contract_table() {
-        let schema =
+        let mut schema =
             &operation(&spec, path)["responses"]["200"]["content"]["application/json"]["schema"];
+        // POST /v1/agent answers with a task or, when streaming, a chunk: pick the task by name
+        if let Some(variants) = schema.get("oneOf").and_then(Value::as_array) {
+            let task = variants
+                .iter()
+                .find(|v| v["$ref"].as_str() == Some("#/components/schemas/SearchAgentResponse"));
+            match task {
+                Some(v) => schema = v,
+                None => {
+                    problems.push(format!(
+                        "{method} ({path}): no SearchAgentResponse in the oneOf"
+                    ));
+                    continue;
+                }
+            }
+        }
         let sample = synthesize(&spec, schema, 0);
         match check(&sample) {
             Err(e) => problems.push(format!(
@@ -1331,5 +1346,34 @@ fn json_schema_object_rule_matches_spec() {
     assert!(
         desc.contains("top-level `type` must be `object`"),
         "the rule changed: {desc:?}"
+    );
+}
+
+// compare() does not follow a oneOf, so each content shape create() sends must fit one branch.
+#[test]
+fn search_agent_content_matches_spec() {
+    let spec = spec();
+    let content = &spec["components"]["schemas"]["SearchAgentMessage"]["properties"]["content"];
+    let branches = content["oneOf"].as_array().cloned().unwrap_or_default();
+    let samples = [
+        serde_json::to_value(SearchAgentContent::from("q")).unwrap(),
+        serde_json::to_value(SearchAgentContent::from(vec![
+            SearchAgentTextContentBlock::new("q"),
+        ]))
+        .unwrap(),
+    ];
+    let misfits: Vec<&Value> = samples
+        .iter()
+        .filter(|sample| {
+            !branches.iter().any(|b| {
+                let mut diffs = Vec::new();
+                compare(&spec, b, sample, "content", &mut diffs);
+                diffs.is_empty()
+            })
+        })
+        .collect();
+    assert!(
+        misfits.is_empty(),
+        "no branch of SearchAgentMessage.content takes {misfits:?}"
     );
 }

@@ -377,7 +377,7 @@ The crate follows semantic versioning; before 1.0 a minor release may contain in
 
 ```sh
 cargo test                                   # unit, contract and mock-server tests
-OCTEN_LIVE=1 OCTEN_LIVE_VIDEO=1 OCTEN_LIVE_MONITOR=1 OCTEN_API_KEY=... \
+OCTEN_LIVE=1 OCTEN_LIVE_VIDEO=1 OCTEN_LIVE_MONITOR=1 OCTEN_LIVE_SEARCH_AGENT=1 OCTEN_API_KEY=... \
   cargo test --test live -- --ignored --test-threads=1   # production API, billed; creates and deletes monitors
 ```
 
