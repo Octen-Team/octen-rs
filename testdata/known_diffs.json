@@ -2,5 +2,10 @@
   {
     "path": "BroadSearchResponse.msg",
     "reason": "Returned by the server but absent from the public OpenAPI schema."
+  },
+  {
+    "path": "SearchAgentRequest.stream",
+    "only_in": "spec",
+    "reason": "Streaming is not supported by this SDK; create() always returns the queued task."
   }
 ]
