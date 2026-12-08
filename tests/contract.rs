@@ -980,7 +980,11 @@ fn spec_response_schemas_decode() {
         let mut schema =
             &operation(&spec, path)["responses"]["200"]["content"]["application/json"]["schema"];
         // POST /v1/agent answers with a task or, when streaming, a chunk: pick the task by name
-        if let Some(variants) = schema.get("oneOf").and_then(Value::as_array) {
+        if let Some(variants) = schema
+            .get("oneOf")
+            .and_then(Value::as_array)
+            .filter(|_| path == "/v1/agent")
+        {
             let task = variants
                 .iter()
                 .find(|v| v["$ref"].as_str() == Some("#/components/schemas/SearchAgentResponse"));
@@ -1361,13 +1365,21 @@ fn search_agent_content_matches_spec() {
             SearchAgentTextContentBlock::new("q"),
         ]))
         .unwrap(),
+        serde_json::to_value(SearchAgentContent::from(vec![
+            SearchAgentTextContentBlock {
+                text: None,
+                ..SearchAgentTextContentBlock::new("")
+            },
+        ]))
+        .unwrap(),
     ];
     let misfits: Vec<&Value> = samples
         .iter()
         .filter(|sample| {
             !branches.iter().any(|b| {
                 let mut diffs = Vec::new();
-                compare(&spec, b, sample, "content", &mut diffs);
+                compare_with(&spec, b, sample, "content", Scope::Values, &mut diffs);
+                missing_required(&spec, b, sample, "content", &mut diffs);
                 diffs.is_empty()
             })
         })
@@ -1375,5 +1387,17 @@ fn search_agent_content_matches_spec() {
     assert!(
         misfits.is_empty(),
         "no branch of SearchAgentMessage.content takes {misfits:?}"
+    );
+}
+
+// create() leaves out `stream` and relies on the API default being false (a queued task, not a stream).
+#[test]
+fn search_agent_stream_defaults_to_false() {
+    let spec = spec();
+    let stream = &spec["components"]["schemas"]["SearchAgentRequest"]["properties"]["stream"];
+    assert_eq!(
+        stream["default"],
+        json!(false),
+        "the stream default changed: {stream}"
     );
 }
