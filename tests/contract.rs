@@ -748,8 +748,20 @@ fn enum_values_match_spec() {
             .collect(),
         ),
     ];
+    // A field known_diffs.json excuses as SDK-only has no spec enum to compare yet.
+    let known = known_diffs();
+    let excused = |schema: &str, path: &str| {
+        let mut prefix = schema.to_owned();
+        path.split('.').any(|key| {
+            prefix = format!("{prefix}.{key}");
+            known.contains(&format!("{prefix}: in SDK but not in spec"))
+        })
+    };
     let mut diffs = Vec::new();
     for (schema, path, sdk) in cases {
+        if excused(schema, path) {
+            continue;
+        }
         let spec_values = spec_enum(&spec, schema, path);
         if spec_values != sdk {
             diffs.push(format!(
