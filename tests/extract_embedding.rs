@@ -92,6 +92,12 @@ async fn extract_sends_documented_fields() {
         ..ExtractParams::new(["https://a.com"])
     };
     c.extract().extract(&p).await.unwrap();
+    // An empty HTML option is sent as {}, which the server reads as type raw
+    let p = ExtractParams {
+        include_html: Some(ExtractHtmlOptions::default()),
+        ..ExtractParams::new(["https://a.com"])
+    };
+    c.extract().extract(&p).await.unwrap();
     let p = ExtractParams {
         mode: Some(ExtractMode::Auto),
         query: Some("pricing".into()),
@@ -105,6 +111,9 @@ async fn extract_sends_documented_fields() {
             scope: Some(ExtractLinkScope::PreferExternal),
             max_links: Some(5),
         }),
+        include_html: Some(ExtractHtmlOptions {
+            kind: Some(ExtractHtmlType::Raw),
+        }),
         ..ExtractParams::new(["https://a.com"])
     };
     c.extract().extract(&p).await.unwrap();
@@ -113,9 +122,10 @@ async fn extract_sends_documented_fields() {
         vec![
             json!({"urls": ["https://a.com"]}),
             json!({"urls": ["https://a.com"], "include_links": {}}),
+            json!({"urls": ["https://a.com"], "include_html": {}}),
             json!({"urls": ["https://a.com"], "mode": "auto", "query": "pricing", "max_age_seconds": 300, "format": "text",
                    "timeout": 60, "include_images": true, "include_videos": false, "include_audio": true,
-                   "include_links": {"scope": "prefer_external", "max_links": 5}}),
+                   "include_links": {"scope": "prefer_external", "max_links": 5}, "include_html": {"type": "raw"}}),
         ]
     );
 }
@@ -150,6 +160,80 @@ async fn extract_decodes_a_partial_failure() {
     assert_eq!(
         usage.successful_by_mode.as_ref().unwrap().standard_urls,
         Some(1)
+    );
+}
+
+// A recorded production response (example.com, 2026-12-14) cut to its English text, plus a URL
+// without HTML; the warning wording follows the API reference.
+#[tokio::test]
+async fn extract_decodes_html() {
+    let server = MockServer::start().await;
+    let body = r##"{"code":0,"request_id":"r","data":{"results":[
+        {"url":"https://example.com","status":"success","resolved_mode":"standard",
+         "html":{"content":"\u003c!DOCTYPE html\u003e\u003chtml lang=\"en\"\u003e\u003chead\u003e\u003ctitle\u003eExample Domain\u003c/title\u003e\u003c/head\u003e\u003cbody\u003e\u003cp lang=\"en\"\u003eThis domain is for use in documentation examples without needing permission.\u003c/p\u003e\u003c/body\u003e\u003c/html\u003e"}},
+        {"url":"https://octen.ai/","status":"success","resolved_mode":"standard"}]},
+        "meta":{"usage":{"total_urls":2,"successful_urls":2},"warning":"No HTML available for https://octen.ai/"}}"##;
+    respond(&server, "/extract", body).await;
+    let p = ExtractParams {
+        include_html: Some(ExtractHtmlOptions::default()),
+        ..ExtractParams::new(["https://example.com", "https://octen.ai/"])
+    };
+    let resp = client(&server).extract().extract(&p).await.unwrap();
+    let results = resp.data.as_ref().unwrap().results.as_ref().unwrap();
+    assert_eq!(
+        results[0].html.as_ref().unwrap().content.as_deref(),
+        Some(concat!(
+            r#"<!DOCTYPE html><html lang="en"><head><title>Example Domain</title></head><body><p lang="en">"#,
+            "This domain is for use in documentation examples without needing permission.</p></body></html>"
+        ))
+    );
+    assert!(results[1].html.is_none());
+    assert_eq!(
+        resp.meta.as_ref().unwrap().warning.as_deref(),
+        Some("No HTML available for https://octen.ai/")
+    );
+}
+
+// HTML responses are large, so the client asks for gzip and decodes it.
+#[tokio::test]
+async fn extract_asks_for_and_decodes_gzip() {
+    const GZ: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 29, 139, 65, 10, 195, 48, 12, 4, 255, 178, 231, 80, 247,
+        44, 66, 63, 82, 74, 49, 178, 72, 10, 78, 220, 70, 210, 165, 198, 127, 175, 210, 211, 194,
+        204, 108, 7, 183, 34, 160, 235, 132, 67, 62, 46, 106, 207, 87, 1, 97, 249, 98, 66, 201,
+        150, 65, 61, 140, 122, 53, 5, 221, 59, 252, 168, 161, 87, 179, 183, 82, 74, 249, 194, 109,
+        139, 82, 45, 155, 71, 0, 117, 102, 81, 13, 180, 218, 86, 207, 51, 183, 221, 100, 183, 112,
+        243, 137, 110, 115, 250, 15, 198, 120, 140, 241, 3, 175, 135, 61, 46, 127, 0, 0, 0,
+    ];
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/extract"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_raw(GZ.to_vec(), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let resp = client(&server)
+        .extract()
+        .extract(&ExtractParams::new(["https://a.com"]))
+        .await
+        .unwrap();
+    assert_eq!(resp.request_id, "gz");
+    let results = resp.data.as_ref().unwrap().results.as_ref().unwrap();
+    assert_eq!(
+        results[0].html.as_ref().unwrap().content.as_deref(),
+        Some("<html></html>")
+    );
+    let reqs = server.received_requests().await.unwrap();
+    let accept = reqs[0]
+        .headers
+        .get("accept-encoding")
+        .map(|v| v.to_str().unwrap().to_owned());
+    assert!(
+        accept.as_deref().is_some_and(|v| v.contains("gzip")),
+        "accept-encoding = {accept:?}"
     );
 }
 

@@ -224,6 +224,38 @@ async fn live_extract() {
     );
 }
 
+// The control without include_html has no html; with it, the page's HTML comes back.
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_extract_html() {
+    let url = "https://en.wikipedia.org/wiki/Web_scraping";
+    let c = live_client();
+    let control = c
+        .extract()
+        .extract(&ExtractParams::new([url]))
+        .await
+        .unwrap();
+    let r = &require(&control).results.clone().unwrap_or_default()[0];
+    assert_eq!(r.status.as_deref(), Some("success"), "{r:?}");
+    assert!(r.html.is_none(), "control has html");
+    let p = ExtractParams {
+        include_html: Some(ExtractHtmlOptions {
+            kind: Some(ExtractHtmlType::Raw),
+        }),
+        ..ExtractParams::new([url])
+    };
+    let resp = c.extract().extract(&p).await.unwrap();
+    let r = &require(&resp).results.clone().unwrap_or_default()[0];
+    let html = r
+        .html
+        .as_ref()
+        .and_then(|h| h.content.as_deref())
+        .expect("no html")
+        .to_lowercase();
+    println!("html bytes={}", html.len());
+    assert!(html.contains("<html") && html.contains("</html>"));
+}
+
 #[tokio::test]
 #[ignore = "calls the production API"]
 async fn live_embedding_basic() {

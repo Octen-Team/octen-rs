@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0
+
+### Breaking
+
+- `ExtractParams` has a new public field, `include_html`. Code that builds `ExtractParams` by listing every field no longer compiles; add `..ExtractParams::new(urls)` or `..Default::default()`.
+
+### Added
+
+- Extract `include_html`: `ExtractHtmlOptions { kind: Some(ExtractHtmlType::Raw) }` (or `ExtractHtmlOptions::default()`, sent as `{}`, which means the same) returns each successful page's full HTML as fetched in `results[].html.content`. Up to 10 MiB per URL is returned and a request returns at most 50 MiB; a page with no HTML has no `html` and the reason in `meta.warning`. New types: `ExtractHtmlOptions`, `ExtractHtmlType` and `ExtractHtml`.
+
+### Changed
+
+- The client now sends `Accept-Encoding: gzip` on every request and decodes gzip responses (the `gzip` feature of `reqwest`, which adds `async-compression` and `flate2` to the dependency tree). Responses were sent uncompressed before; Extract responses with HTML are the largest gain.
+
 ## 0.4.0
 
 ### Added

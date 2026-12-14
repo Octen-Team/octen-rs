@@ -387,6 +387,9 @@ fn full_requests() -> Vec<(&'static str, Value)> {
             scope: Some(ExtractLinkScope::PreferInternal),
             max_links: Some(10),
         }),
+        include_html: Some(ExtractHtmlOptions {
+            kind: Some(ExtractHtmlType::Raw),
+        }),
         ..ExtractParams::new(["https://a.com"])
     };
     let embedding = EmbeddingParams {
@@ -690,6 +693,11 @@ fn enum_values_match_spec() {
             "include_links.scope",
             strs(ExtractLinkScope::ALL),
         ),
+        (
+            "ExtractRequest",
+            "include_html.type",
+            strs(ExtractHtmlType::ALL),
+        ),
         ("EmbeddingRequest", "model", strs(EmbeddingModel::ALL)),
         ("EmbeddingRequest", "input_type", strs(InputType::ALL)),
         ("VLEmbeddingRequest", "model", strs(VlEmbeddingModel::ALL)),
@@ -740,8 +748,23 @@ fn enum_values_match_spec() {
             .collect(),
         ),
     ];
+    // Skip only a field that known_diffs.json excuses as SDK-only and the spec still lacks.
+    let known = known_diffs();
+    let excused = |schema: &str, path: &str| {
+        let mut prefix = schema.to_owned();
+        let mut node = resolve(&spec, &spec["components"]["schemas"][schema]);
+        path.split('.').any(|key| {
+            prefix = format!("{prefix}.{key}");
+            let absent = node["properties"].get(key).is_none();
+            node = resolve(&spec, &node["properties"][key]);
+            absent && known.contains(&format!("{prefix}: in SDK but not in spec"))
+        })
+    };
     let mut diffs = Vec::new();
     for (schema, path, sdk) in cases {
+        if excused(schema, path) {
+            continue;
+        }
         let spec_values = spec_enum(&spec, schema, path);
         if spec_values != sdk {
             diffs.push(format!(
@@ -1280,6 +1303,7 @@ fn minimal_nested_requests() -> Vec<(&'static str, Value)> {
             "/extract",
             v(&ExtractParams {
                 include_links: Some(ExtractLinksOptions::default()),
+                include_html: Some(ExtractHtmlOptions::default()),
                 ..ExtractParams::new(["https://a.com"])
             }),
         ),

@@ -7,5 +7,9 @@
     "path": "SearchAgentRequest.stream",
     "only_in": "spec",
     "reason": "Streaming is not supported by this SDK; create() always returns the queued task."
+  },
+  {
+    "path": "ExtractRequest.include_html",
+    "reason": "Served by the API since 2026-12-14 but not yet in the public OpenAPI spec. Remove when the snapshot is refreshed."
   }
 ]
