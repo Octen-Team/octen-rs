@@ -38,6 +38,20 @@ pub struct ExtractLinksOptions {
     pub max_links: Option<i64>,
 }
 
+string_enum! {
+    /// Which HTML to return: `raw` is the page's full HTML as fetched, not cleaned or sanitized.
+    ExtractHtmlType { Raw = "raw" }
+}
+
+/// Asks for each page's full HTML. `ExtractHtmlOptions::default()` is sent as `{}`, which means
+/// `raw`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ExtractHtmlOptions {
+    /// Which HTML to return.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ExtractHtmlType>,
+}
+
 /// The request of Extract. `urls` must hold 1 to 20 URLs, each non-blank and at most 2048 characters.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ExtractParams {
@@ -71,6 +85,9 @@ pub struct ExtractParams {
     /// Whether and how to return the links on each page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_links: Option<ExtractLinksOptions>,
+    /// Whether to return each page's full HTML (up to 10 MiB per URL, 50 MiB per request).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_html: Option<ExtractHtmlOptions>,
 }
 
 impl ExtractParams {
@@ -145,6 +162,14 @@ response_struct! {
 }
 
 response_struct! {
+    /// A page's HTML.
+    ExtractHtml {
+        /// The full HTML as fetched, cut from the end at 10 MiB.
+        content: String,
+    }
+}
+
+response_struct! {
     /// A detected classification: the page structure or the content category. `secondary` is unset
     /// when no sub-type applies.
     ExtractClassification {
@@ -192,6 +217,9 @@ response_struct! {
         audio: Vec<ExtractMediaResource>,
         /// Links on the page.
         links: Vec<ExtractLink>,
+        /// The page's HTML; unset when not asked for or unavailable, with the reason in
+        /// `meta.warning`.
+        html: ExtractHtml,
         /// Why a failed URL failed.
         error_message: String,
     }

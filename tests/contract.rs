@@ -387,6 +387,9 @@ fn full_requests() -> Vec<(&'static str, Value)> {
             scope: Some(ExtractLinkScope::PreferInternal),
             max_links: Some(10),
         }),
+        include_html: Some(ExtractHtmlOptions {
+            kind: Some(ExtractHtmlType::Raw),
+        }),
         ..ExtractParams::new(["https://a.com"])
     };
     let embedding = EmbeddingParams {
@@ -689,6 +692,11 @@ fn enum_values_match_spec() {
             "ExtractRequest",
             "include_links.scope",
             strs(ExtractLinkScope::ALL),
+        ),
+        (
+            "ExtractRequest",
+            "include_html.type",
+            strs(ExtractHtmlType::ALL),
         ),
         ("EmbeddingRequest", "model", strs(EmbeddingModel::ALL)),
         ("EmbeddingRequest", "input_type", strs(InputType::ALL)),
@@ -1280,6 +1288,7 @@ fn minimal_nested_requests() -> Vec<(&'static str, Value)> {
             "/extract",
             v(&ExtractParams {
                 include_links: Some(ExtractLinksOptions::default()),
+                include_html: Some(ExtractHtmlOptions::default()),
                 ..ExtractParams::new(["https://a.com"])
             }),
         ),
