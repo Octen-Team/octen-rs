@@ -755,8 +755,9 @@ fn enum_values_match_spec() {
         let mut node = resolve(&spec, &spec["components"]["schemas"][schema]);
         path.split('.').any(|key| {
             prefix = format!("{prefix}.{key}");
+            let absent = node["properties"].get(key).is_none();
             node = resolve(&spec, &node["properties"][key]);
-            node.is_null() && known.contains(&format!("{prefix}: in SDK but not in spec"))
+            absent && known.contains(&format!("{prefix}: in SDK but not in spec"))
         })
     };
     let mut diffs = Vec::new();
