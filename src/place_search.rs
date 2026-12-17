@@ -60,7 +60,7 @@ string_enum! {
     UserLocationType { Approximate = "approximate" }
 }
 
-/// An approximate user location.
+/// The approximate location of the user.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PlaceUserLocation {
     /// The kind of location.
@@ -79,6 +79,10 @@ pub struct PlaceUserLocation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
 }
+
+/// The approximate location of the user, as Web Search, Web Search Premier, Broad Search (in
+/// `search_options`) and Image Search take it; the same type as [`PlaceUserLocation`].
+pub type UserLocation = PlaceUserLocation;
 
 /// The request of Place Search.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]

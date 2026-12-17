@@ -228,6 +228,13 @@ fn full_requests() -> Vec<(&'static str, Value)> {
         format: Some(Format::Text),
         safesearch: Some(Safesearch::Strict),
         include_images: Some(true),
+        user_location: Some(UserLocation {
+            location_type: Some(UserLocationType::Approximate),
+            city: s("Paris"),
+            region: s("Ile-de-France"),
+            country: s("FR"),
+            timezone: s("Europe/Paris"),
+        }),
     };
     let broad = BroadSearchParams {
         query: "q".into(),
@@ -249,6 +256,13 @@ fn full_requests() -> Vec<(&'static str, Value)> {
             format: Some(Format::Markdown),
             safesearch: Some(Safesearch::Off),
             include_images: Some(false),
+            user_location: Some(UserLocation {
+                location_type: Some(UserLocationType::Approximate),
+                city: s("Paris"),
+                region: s("Ile-de-France"),
+                country: s("FR"),
+                timezone: s("Europe/Paris"),
+            }),
         }),
     };
     let news = NewsSearchParams {
@@ -339,6 +353,13 @@ fn full_requests() -> Vec<(&'static str, Value)> {
         include_domains: strings("a.com"),
         exclude_domains: strings("b.com"),
         safesearch: Some(Safesearch::Off),
+        user_location: Some(UserLocation {
+            location_type: Some(UserLocationType::Approximate),
+            city: s("Paris"),
+            region: s("Ile-de-France"),
+            country: s("FR"),
+            timezone: s("Europe/Paris"),
+        }),
     };
     let video = VideoSearchParams {
         count: Some(5),

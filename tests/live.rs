@@ -181,6 +181,109 @@ async fn live_design_search() {
         .is_empty());
 }
 
+/// One call with `user_location`, returning the request ID. The API validates the field on these
+/// four endpoints (checked against production on 2026-12-17), so a 400 naming it proves it was sent.
+async fn user_location_call(endpoint: &str, loc: UserLocation) -> Result<String, Error> {
+    let c = live_client();
+    let q = "best coffee shops";
+    Ok(match endpoint {
+        "search" => {
+            let p = SearchParams {
+                count: Some(1),
+                user_location: Some(loc),
+                ..SearchParams::new(q)
+            };
+            c.search().search(&p).await?.request_id
+        }
+        "search_premier" => {
+            let p = SearchParams {
+                count: Some(1),
+                user_location: Some(loc),
+                ..SearchParams::new(q)
+            };
+            c.search().search_premier(&p).await?.request_id
+        }
+        "broad_search" => {
+            let p = BroadSearchParams {
+                max_queries: Some(1),
+                search_options: Some(WebSearchOptions {
+                    count: Some(1),
+                    user_location: Some(loc),
+                    ..Default::default()
+                }),
+                ..BroadSearchParams::new(q)
+            };
+            c.search().broad_search(&p).await?.request_id
+        }
+        "image_search" => {
+            let p = ImageSearchParams {
+                count: Some(1),
+                user_location: Some(loc),
+                ..ImageSearchParams::text("coffee shop interior")
+            };
+            c.image_search().search(&p).await?.request_id
+        }
+        other => panic!("unknown endpoint {other}"),
+    })
+}
+
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_user_location() {
+    let s = |v: &str| Some(v.to_owned());
+    let invalid = [
+        (
+            UserLocation {
+                country: s("asdf"),
+                ..Default::default()
+            },
+            "user_location.country must be an ISO 3166-1 alpha-2 code",
+        ),
+        (
+            UserLocation {
+                timezone: s("Mars/Olympus"),
+                ..Default::default()
+            },
+            "user_location.timezone must be an IANA time zone name",
+        ),
+        (
+            UserLocation {
+                city: Some("a".repeat(101)),
+                ..Default::default()
+            },
+            "user_location.city must be at most 100 characters",
+        ),
+    ];
+    let valid = UserLocation {
+        location_type: Some(UserLocationType::Approximate),
+        city: s("San Francisco"),
+        region: s("California"),
+        country: s("US"),
+        timezone: s("America/Los_Angeles"),
+    };
+    for endpoint in ["search", "search_premier", "broad_search", "image_search"] {
+        for (loc, want) in &invalid {
+            let e = user_location_call(endpoint, loc.clone()).await.unwrap_err();
+            let api = e.as_api().unwrap_or_else(|| panic!("{endpoint}: {e:?}"));
+            println!(
+                "{endpoint} invalid status={} request_id={:?} msg={:?}",
+                api.status, api.request_id, api.message
+            );
+            assert!(
+                api.status == 400 && api.message.contains(want),
+                "{endpoint}: {api:?}, want 400 containing {want:?}"
+            );
+        }
+        let start = Instant::now();
+        let rid = user_location_call(endpoint, valid.clone()).await.unwrap();
+        assert!(!rid.is_empty(), "{endpoint}: empty request_id");
+        println!(
+            "{endpoint} valid request_id={rid} elapsed_ms={}",
+            start.elapsed().as_millis()
+        );
+    }
+}
+
 // One URL that cannot resolve between two that work: the call succeeds and only that URL fails.
 #[tokio::test]
 #[ignore = "calls the production API"]
