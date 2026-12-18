@@ -5,6 +5,7 @@ use serde::{Serialize, Serializer};
 
 use crate::client::Params;
 use crate::error::Error;
+use crate::place_search::UserLocation;
 use crate::types::{response_struct, Response, Safesearch};
 
 /// The input of an Image Search: a text query, or an image given as a public URL or base64 data.
@@ -50,6 +51,9 @@ pub struct ImageSearchParams {
     /// Safe search filtering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safesearch: Option<Safesearch>,
+    /// The approximate location of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_location: Option<UserLocation>,
 }
 
 impl ImageSearchParams {

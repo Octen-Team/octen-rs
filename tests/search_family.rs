@@ -175,6 +175,41 @@ fn request_bodies_match_the_api_reference() {
         }),
         json!({"query": "cafe", "user_location": {"type": "approximate", "city": "Paris"}})
     );
+    // user_location as /search, /search-premier, /broad-search (search_options) and /image-search
+    // accept it (checked against production on 2026-12-17); same shape as PlaceUserLocation
+    let loc = UserLocation {
+        location_type: Some(UserLocationType::Approximate),
+        city: Some("San Francisco".into()),
+        country: Some("US".into()),
+        ..Default::default()
+    };
+    let loc_json = json!({"type": "approximate", "city": "San Francisco", "country": "US"});
+    assert_eq!(
+        body(&SearchParams {
+            user_location: Some(loc.clone()),
+            ..SearchParams::new("q")
+        }),
+        json!({"query": "q", "user_location": loc_json})
+    );
+    assert_eq!(
+        body(&BroadSearchParams {
+            search_options: Some(WebSearchOptions {
+                user_location: Some(loc.clone()),
+                ..Default::default()
+            }),
+            ..BroadSearchParams::new("q")
+        }),
+        json!({"query": "q", "search_options": {"user_location": loc_json}})
+    );
+    assert_eq!(
+        body(&ImageSearchParams {
+            user_location: Some(loc.clone()),
+            ..ImageSearchParams::text("cats")
+        }),
+        json!({"inputs": [{"type": "text", "data": "cats"}], "user_location": loc_json})
+    );
+    let place: PlaceUserLocation = loc;
+    assert_eq!(body(&place), loc_json);
     // Not HTML-escaped: the body reads like the params
     let raw = serde_json::to_string(&SearchParams::new("<b>&'\"")).unwrap();
     assert_eq!(raw, r#"{"query":"<b>&'\""}"#);

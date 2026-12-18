@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::Params;
 use crate::error::Error;
+use crate::place_search::UserLocation;
 use crate::types::{
     require_query, Format, FullContentOptions, HighlightOptions, Language, Response, ResultType,
     Safesearch, TimeBasis, TimeRange, WebResult,
@@ -63,6 +64,9 @@ pub struct SearchParams {
     /// Whether to return images on each result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_images: Option<bool>,
+    /// The approximate location of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_location: Option<UserLocation>,
 }
 
 impl SearchParams {
@@ -132,6 +136,9 @@ pub struct WebSearchOptions {
     /// Whether to return images on each result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_images: Option<bool>,
+    /// The approximate location of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_location: Option<UserLocation>,
 }
 
 /// The request of Broad Search, which expands the query into several web searches.

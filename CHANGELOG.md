@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+### Breaking
+
+- `SearchParams`, `WebSearchOptions` and `ImageSearchParams` have a new public field, `user_location`. Code that builds one of them by listing every field no longer compiles; add `..SearchParams::new(query)`, `..ImageSearchParams::text(query)` (or another constructor) or `..Default::default()`.
+
+### Added
+
+- `user_location` (the approximate location of the user) on Web Search, Web Search Premier, Broad Search (`search_options`) and Image Search: a `UserLocation` with `location_type` (sent as `type`; the only value is `UserLocationType::Approximate`), `city`, `region`, `country` (a two-letter ISO 3166-1 alpha-2 code or a country name) and `timezone`. `UserLocation` is an alias of `PlaceUserLocation`, so a value built for Place Search can be reused as is. Request bodies without it do not change.
+
 ## 0.5.0
 
 ### Breaking
