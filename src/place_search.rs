@@ -9,12 +9,29 @@ use crate::types::{
     HighlightOptions, Language, Response, TimeBasis, TimeRange, WebResult,
 };
 
+string_enum! {
+    /// The processing mode of the place cards: `standard` (the default) or `lite`.
+    PlaceMode { Standard = "standard", Lite = "lite" }
+}
+
+string_enum! {
+    /// The order of the place cards: `relevance` (the default) or `distance`, nearest first, which
+    /// requires `latitude` and `longitude` in [`PlaceSearchParams`].
+    PlaceSort { Relevance = "relevance", Distance = "distance" }
+}
+
 /// Place card options.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PlaceCardOptions {
     /// The number of places.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
+    /// The processing mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PlaceMode>,
+    /// The order of the place cards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<PlaceSort>,
 }
 
 /// Options for the web search that accompanies a Place Search.

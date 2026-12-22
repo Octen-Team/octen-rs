@@ -98,6 +98,12 @@ async fn extract_sends_documented_fields() {
         ..ExtractParams::new(["https://a.com"])
     };
     c.extract().extract(&p).await.unwrap();
+    // The request example of the API reference: include_brand has no fields and is sent as {}
+    let p = ExtractParams {
+        include_brand: Some(ExtractBrandOptions::default()),
+        ..ExtractParams::new(["https://octen.ai/"])
+    };
+    c.extract().extract(&p).await.unwrap();
     let p = ExtractParams {
         mode: Some(ExtractMode::Auto),
         query: Some("pricing".into()),
@@ -112,8 +118,9 @@ async fn extract_sends_documented_fields() {
             max_links: Some(5),
         }),
         include_html: Some(ExtractHtmlOptions {
-            kind: Some(ExtractHtmlType::Raw),
+            kind: Some(ExtractHtmlType::Sanitized),
         }),
+        include_brand: Some(ExtractBrandOptions {}),
         ..ExtractParams::new(["https://a.com"])
     };
     c.extract().extract(&p).await.unwrap();
@@ -123,9 +130,11 @@ async fn extract_sends_documented_fields() {
             json!({"urls": ["https://a.com"]}),
             json!({"urls": ["https://a.com"], "include_links": {}}),
             json!({"urls": ["https://a.com"], "include_html": {}}),
+            json!({"urls": ["https://octen.ai/"], "include_brand": {}}),
             json!({"urls": ["https://a.com"], "mode": "auto", "query": "pricing", "max_age_seconds": 300, "format": "text",
                    "timeout": 60, "include_images": true, "include_videos": false, "include_audio": true,
-                   "include_links": {"scope": "prefer_external", "max_links": 5}, "include_html": {"type": "raw"}}),
+                   "include_links": {"scope": "prefer_external", "max_links": 5}, "include_html": {"type": "sanitized"},
+                   "include_brand": {}}),
         ]
     );
 }
@@ -191,6 +200,84 @@ async fn extract_decodes_html() {
     assert_eq!(
         resp.meta.as_ref().unwrap().warning.as_deref(),
         Some("No HTML available for https://octen.ai/")
+    );
+}
+
+// The first brand is the response example of the API reference, with a link color of its own because
+// the example repeats the text color. The second holds the nulls the schema allows.
+#[tokio::test]
+async fn extract_decodes_brand() {
+    let server = MockServer::start().await;
+    let body = r##"{"code":0,"request_id":"r","data":{"results":[
+        {"url":"https://octen.ai/","status":"success","brand":{"name":"Octen","color_scheme":"dark",
+         "logo":{"url":"https://octen.ai/_next/static/media/logo-white.690e48c0.svg"},
+         "colors":{"primary":"#70F070","secondary":null,"accent":"#60FF70","background":"#080B12","text":"#FFFFFF","link":"#3366FF"},
+         "fonts":[{"family":"DM Sans","role":"body"},{"family":"Fraunces","role":"heading"}],"confidence":{"overall":"high"}}},
+        {"url":"https://a.example/","status":"success","brand":{"name":null,"color_scheme":null,"logo":null,
+         "colors":{"primary":null,"secondary":"#112233"},"fonts":[],"confidence":{"overall":"low"}}},
+        {"url":"https://b.example/","status":"success"}]},
+        "meta":{"warning":"No brand information detected for https://b.example/"}}"##;
+    respond(&server, "/extract", body).await;
+    let p = ExtractParams {
+        include_brand: Some(ExtractBrandOptions::default()),
+        ..ExtractParams::new([
+            "https://octen.ai/",
+            "https://a.example/",
+            "https://b.example/",
+        ])
+    };
+    let resp = client(&server).extract().extract(&p).await.unwrap();
+    let results = resp.data.as_ref().unwrap().results.as_ref().unwrap();
+
+    let brand = results[0].brand.as_ref().unwrap();
+    assert_eq!(brand.name.as_deref(), Some("Octen"));
+    assert_eq!(brand.color_scheme.as_deref(), Some("dark"));
+    assert_eq!(
+        brand.logo.as_ref().unwrap().url.as_deref(),
+        Some("https://octen.ai/_next/static/media/logo-white.690e48c0.svg")
+    );
+    let c = brand.colors.as_ref().unwrap();
+    assert_eq!(
+        [
+            &c.primary,
+            &c.secondary,
+            &c.accent,
+            &c.background,
+            &c.text,
+            &c.link
+        ]
+        .map(|v| v.as_deref()),
+        [
+            Some("#70F070"),
+            None,
+            Some("#60FF70"),
+            Some("#080B12"),
+            Some("#FFFFFF"),
+            Some("#3366FF")
+        ]
+    );
+    let fonts: Vec<_> = brand.fonts.as_ref().unwrap().iter().collect();
+    assert_eq!(fonts.len(), 2);
+    assert_eq!(fonts[1].family.as_deref(), Some("Fraunces"));
+    assert_eq!(fonts[1].role.as_deref(), Some("heading"));
+    assert_eq!(
+        brand.confidence.as_ref().unwrap().overall.as_deref(),
+        Some("high")
+    );
+
+    let brand = results[1].brand.as_ref().unwrap();
+    assert!(brand.name.is_none() && brand.color_scheme.is_none() && brand.logo.is_none());
+    let c = brand.colors.as_ref().unwrap();
+    assert_eq!(
+        (c.primary.as_deref(), c.secondary.as_deref()),
+        (None, Some("#112233"))
+    );
+    assert_eq!(brand.fonts.as_deref(), Some(&[][..]));
+
+    assert!(results[2].brand.is_none());
+    assert_eq!(
+        resp.meta.as_ref().unwrap().warning.as_deref(),
+        Some("No brand information detected for https://b.example/")
     );
 }
 

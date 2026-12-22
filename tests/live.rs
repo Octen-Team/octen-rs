@@ -106,7 +106,10 @@ async fn live_pulse_search() {
 #[ignore = "calls the production API"]
 async fn live_place_search() {
     let p = PlaceSearchParams {
-        places: Some(PlaceCardOptions { count: Some(1) }),
+        places: Some(PlaceCardOptions {
+            count: Some(1),
+            ..Default::default()
+        }),
         web_search: Some(PlaceWebSearchOptions {
             enable: Some(false),
             ..Default::default()
@@ -122,6 +125,75 @@ async fn live_place_search() {
         .as_deref()
         .unwrap_or_default()
         .is_empty());
+}
+
+/// The distances of coffee shops around the center of Seattle; the calls differ only in `places`.
+async fn place_distances(places: PlaceCardOptions) -> Vec<i64> {
+    let p = PlaceSearchParams {
+        places: Some(places),
+        latitude: Some(47.6062),
+        longitude: Some(-122.3321),
+        ..PlaceSearchParams::new("coffee shop")
+    };
+    let resp = live_client().place_search().search(&p).await.unwrap();
+    let places = require(&resp).places.clone().unwrap_or_default();
+    // The API leaves out fields it cannot resolve
+    let distances = places.iter().filter_map(|p| p.distance).collect();
+    println!("places={} distances={distances:?}", places.len());
+    assert!(!places.is_empty());
+    distances
+}
+
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_place_search_sort_distance() {
+    let twenty = || PlaceCardOptions {
+        count: Some(20),
+        ..Default::default()
+    };
+    let control = place_distances(twenty()).await;
+    assert!(
+        !control.is_sorted(),
+        "inconclusive: the default order is already nearest first"
+    );
+    let p = PlaceCardOptions {
+        sort: Some(PlaceSort::Distance),
+        ..twenty()
+    };
+    let got = place_distances(p).await;
+    assert!(got.is_sorted() && got.first() != got.last(), "{got:?}");
+}
+
+// The reference does not say how lite results differ, so this shows only that the value is accepted.
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_place_search_mode_lite() {
+    let p = PlaceCardOptions {
+        count: Some(3),
+        mode: Some(PlaceMode::Lite),
+        ..Default::default()
+    };
+    place_distances(p).await;
+}
+
+// The SDK leaves this rule to the server, whose 400 names the field.
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_place_search_sort_distance_needs_coordinates() {
+    let p = PlaceSearchParams {
+        places: Some(PlaceCardOptions {
+            sort: Some(PlaceSort::Distance),
+            ..Default::default()
+        }),
+        ..PlaceSearchParams::new("coffee shop")
+    };
+    let e = live_client().place_search().search(&p).await.unwrap_err();
+    let api = e.as_api().unwrap_or_else(|| panic!("{e:?}"));
+    println!("request_id={:?} msg={:?}", api.request_id, api.message);
+    assert!(
+        api.status == 400 && api.message.contains("places.sort"),
+        "{api:?}"
+    );
 }
 
 // Searching by a well-known Commons photo finds that photo again, which a text query need not.
@@ -327,36 +399,117 @@ async fn live_extract() {
     );
 }
 
-// The control without include_html has no html; with it, the page's HTML comes back.
+/// Extracts one URL that must succeed, and returns its result and `meta.warning`.
+async fn extract_one(url: &str, p: ExtractParams) -> (ExtractResult, String) {
+    let p = ExtractParams {
+        urls: vec![url.to_owned()],
+        timeout: Some(60),
+        ..p
+    };
+    let resp = live_client().extract().extract(&p).await.unwrap();
+    let r = require(&resp).results.clone().unwrap_or_default().remove(0);
+    assert_eq!(r.status.as_deref(), Some("success"), "{r:?}");
+    let warning = resp.meta.and_then(|m| m.warning).unwrap_or_default();
+    println!("warning={warning:?}");
+    (r, warning)
+}
+
+/// The script tags a browser runs in lowercase HTML: no type, a script type or a module. Data blocks
+/// such as application/ld+json do not count.
+fn executable_scripts(html: &str) -> usize {
+    let runs = |rest: &str| {
+        let tag = rest.split('>').next().unwrap_or("");
+        // With the space, so that data-type= does not count as the type
+        let kind = tag.split_once(" type=").map_or("", |(_, v)| {
+            let v = v.trim_start_matches(['"', '\'']);
+            v.split(['"', '\'', ' ']).next().unwrap_or("")
+        });
+        kind.is_empty() || kind == "module" || kind.contains("script")
+    };
+    html.split("<script").skip(1).filter(|r| runs(r)).count()
+}
+
+/// The bytes of text inside `<p>` elements of lowercase HTML.
+fn paragraph_text(html: &str) -> usize {
+    html.split("<p")
+        .skip(1)
+        .filter(|p| p.starts_with(['>', ' ']))
+        .filter_map(|p| p.split("</p>").next())
+        .flat_map(|p| p.split('>').skip(1))
+        .filter_map(|after_tag| after_tag.split('<').next())
+        .map(|text| text.trim().len())
+        .sum()
+}
+
+// raw has the scripts of the page, sanitized has none and keeps the article, and the control has no html.
 #[tokio::test]
 #[ignore = "calls the production API"]
 async fn live_extract_html() {
     let url = "https://en.wikipedia.org/wiki/Web_scraping";
-    let c = live_client();
-    let control = c
-        .extract()
-        .extract(&ExtractParams::new([url]))
-        .await
-        .unwrap();
-    let r = &require(&control).results.clone().unwrap_or_default()[0];
-    assert_eq!(r.status.as_deref(), Some("success"), "{r:?}");
-    assert!(r.html.is_none(), "control has html");
-    let p = ExtractParams {
-        include_html: Some(ExtractHtmlOptions {
-            kind: Some(ExtractHtmlType::Raw),
-        }),
-        ..ExtractParams::new([url])
+    let (control, _) = extract_one(url, ExtractParams::default()).await;
+    assert!(control.html.is_none(), "control has html");
+    let mut scripts = Vec::new();
+    for kind in [ExtractHtmlType::Raw, ExtractHtmlType::Sanitized] {
+        let p = ExtractParams {
+            include_html: Some(ExtractHtmlOptions { kind: Some(kind) }),
+            ..Default::default()
+        };
+        let (r, _) = extract_one(url, p).await;
+        let html = r.html.and_then(|h| h.content).expect("no html");
+        let html = html.to_lowercase();
+        let (n, text) = (executable_scripts(&html), paragraph_text(&html));
+        println!(
+            "{kind}: {} bytes, {text} of paragraph text, {n} executable scripts",
+            html.len()
+        );
+        // The article has about 17 KB of paragraph text; a page that lost it is not a sanitized page
+        assert!(html.contains("<html") && html.contains("</html>") && text > 5000);
+        scripts.push(n);
+    }
+    assert!(scripts[0] > 0, "raw cannot tell sanitized from raw");
+    assert_eq!(scripts[1], 0, "sanitized has executable scripts");
+}
+
+#[tokio::test]
+#[ignore = "calls the production API"]
+async fn live_extract_brand() {
+    let brand = || ExtractParams {
+        include_brand: Some(ExtractBrandOptions::default()),
+        ..Default::default()
     };
-    let resp = c.extract().extract(&p).await.unwrap();
-    let r = &require(&resp).results.clone().unwrap_or_default()[0];
-    let html = r
-        .html
-        .as_ref()
-        .and_then(|h| h.content.as_deref())
-        .expect("no html")
-        .to_lowercase();
-    println!("html bytes={}", html.len());
-    assert!(html.contains("<html") && html.contains("</html>"));
+    let url = "https://octen.ai/";
+    let (control, _) = extract_one(url, ExtractParams::default()).await;
+    assert!(control.brand.is_none(), "control has a brand");
+    let b = extract_one(url, brand()).await.0.brand.expect("no brand");
+    println!("brand={b:?}");
+    assert!(b.name.is_some_and(|n| !n.is_empty()));
+    let overall = b.confidence.and_then(|c| c.overall).unwrap_or_default();
+    assert!(["high", "medium", "low"].contains(&overall.as_str()));
+    let c = b.colors.expect("no colors");
+    let colors = [
+        c.primary,
+        c.secondary,
+        c.accent,
+        c.background,
+        c.text,
+        c.link,
+    ];
+    let set: Vec<_> = colors.iter().flatten().collect();
+    let hex = |s: &str| {
+        s.len() == 7
+            && s.starts_with('#')
+            && s[1..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    };
+    assert!(!set.is_empty() && set.iter().all(|s| hex(s)), "{set:?}");
+
+    // Plain text has no brand: only the call that asks for one gets the URL named in the warning
+    let url = "https://www.rfc-editor.org/rfc/rfc2606.txt";
+    let (_, warning) = extract_one(url, ExtractParams::default()).await;
+    assert!(!warning.contains(url), "the control names the URL");
+    let (r, warning) = extract_one(url, brand()).await;
+    assert!(r.brand.is_none() && warning.contains(url), "{r:?}");
 }
 
 #[tokio::test]

@@ -39,18 +39,23 @@ pub struct ExtractLinksOptions {
 }
 
 string_enum! {
-    /// Which HTML to return: `raw` is the page's full HTML as fetched, not cleaned or sanitized.
-    ExtractHtmlType { Raw = "raw" }
+    /// Which HTML to return: `raw` (the default) is the HTML as fetched, and `sanitized` removes scripts
+    /// and script-related content such as inline event handlers.
+    ExtractHtmlType { Raw = "raw", Sanitized = "sanitized" }
 }
 
-/// Asks for each page's full HTML. `ExtractHtmlOptions::default()` is sent as `{}`, which means
-/// `raw`.
+/// Asks for each page's HTML. `ExtractHtmlOptions::default()` is sent as `{}`, which means `raw`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ExtractHtmlOptions {
     /// Which HTML to return.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<ExtractHtmlType>,
 }
+
+/// Asks for the brand information detected on each page. It has no fields:
+/// `ExtractBrandOptions::default()` is sent as `{}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ExtractBrandOptions {}
 
 /// The request of Extract. `urls` must hold 1 to 20 URLs, each non-blank and at most 2048 characters.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -85,9 +90,13 @@ pub struct ExtractParams {
     /// Whether and how to return the links on each page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_links: Option<ExtractLinksOptions>,
-    /// Whether to return each page's full HTML (up to 10 MiB per URL, 50 MiB per request).
+    /// Whether to return each page's HTML (up to 10 MiB per URL, 50 MiB per request).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_html: Option<ExtractHtmlOptions>,
+    /// Whether to return the brand information detected on each page. Detection can take longer, so
+    /// raise `timeout` accordingly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_brand: Option<ExtractBrandOptions>,
 }
 
 impl ExtractParams {
@@ -164,8 +173,71 @@ response_struct! {
 response_struct! {
     /// A page's HTML.
     ExtractHtml {
-        /// The full HTML as fetched, cut from the end at 10 MiB.
+        /// The HTML of the requested type, cut from the end at 10 MiB.
         content: String,
+    }
+}
+
+response_struct! {
+    /// The primary logo.
+    ExtractBrandLogo {
+        /// The URL; a data URI when the logo is an inline SVG.
+        url: String,
+    }
+}
+
+response_struct! {
+    /// Brand colors as uppercase hex codes (`#RRGGBB`), each unset when it cannot be determined.
+    ExtractBrandColors {
+        /// The primary brand color.
+        primary: String,
+        /// The secondary brand color.
+        secondary: String,
+        /// The accent color for buttons and highlights.
+        accent: String,
+        /// The main page background color.
+        background: String,
+        /// The body text color.
+        text: String,
+        /// The link color.
+        link: String,
+    }
+}
+
+response_struct! {
+    /// A font used on the page.
+    ExtractBrandFont {
+        /// The font family name.
+        family: String,
+        /// `heading`, `body` or `code`; unset when it cannot be determined.
+        role: String,
+    }
+}
+
+response_struct! {
+    /// The detection confidence.
+    ExtractBrandConfidence {
+        /// `high`, `medium` or `low`.
+        overall: String,
+    }
+}
+
+response_struct! {
+    /// The brand information detected on a page. `name`, `color_scheme` and `logo` can be unset on
+    /// their own.
+    ExtractBrand {
+        /// The brand name.
+        name: String,
+        /// The page's color scheme, `light` or `dark`.
+        color_scheme: String,
+        /// The primary logo.
+        logo: ExtractBrandLogo,
+        /// The brand colors.
+        colors: ExtractBrandColors,
+        /// The fonts used on the page; empty when none are detected.
+        fonts: Vec<ExtractBrandFont>,
+        /// The detection confidence.
+        confidence: ExtractBrandConfidence,
     }
 }
 
@@ -220,6 +292,9 @@ response_struct! {
         /// The page's HTML; unset when not asked for or unavailable, with the reason in
         /// `meta.warning`.
         html: ExtractHtml,
+        /// The brand information detected on the page; unset when not asked for or when no brand is
+        /// detected, in which case `meta.warning` names the URL.
+        brand: ExtractBrand,
         /// Why a failed URL failed.
         error_message: String,
     }

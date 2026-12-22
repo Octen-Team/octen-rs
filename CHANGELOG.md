@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+Request and response types now match the public API reference of 2026-12-22; `testdata/openapi.json` is that spec.
+
+### Breaking
+
+- `ExtractParams` has a new public field, `include_brand`, and `PlaceCardOptions` has two, `mode` and `sort`. Code that builds one of them by listing every field no longer compiles; add `..ExtractParams::new(urls)` or `..Default::default()`.
+
+### Added
+
+- Extract `include_brand`: `ExtractBrandOptions::default()`, sent as `{}`, returns the brand information detected on each successful page in `results[].brand`: name, color scheme, logo, colors, fonts and the detection confidence. Detection can take longer, so raise `timeout` accordingly. A successful result without a brand has no `brand`, and `meta.warning` names the URL. New types: `ExtractBrandOptions`, `ExtractBrand`, `ExtractBrandLogo`, `ExtractBrandColors`, `ExtractBrandFont` and `ExtractBrandConfidence`.
+- Extract `ExtractHtmlType::Sanitized`: the page's HTML without scripts and script-related content such as inline event handlers.
+- Place Search `PlaceCardOptions::mode` (`PlaceMode::Standard` or `PlaceMode::Lite`) and `PlaceCardOptions::sort` (`PlaceSort::Relevance` or `PlaceSort::Distance`, nearest first, which requires `latitude` and `longitude`).
+
 ## 0.6.0
 
 ### Breaking

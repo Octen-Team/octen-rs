@@ -318,7 +318,11 @@ fn full_requests() -> Vec<(&'static str, Value)> {
     };
     let place = PlaceSearchParams {
         query: "q".into(),
-        places: Some(PlaceCardOptions { count: Some(3) }),
+        places: Some(PlaceCardOptions {
+            count: Some(3),
+            mode: Some(PlaceMode::Lite),
+            sort: Some(PlaceSort::Distance),
+        }),
         web_search: Some(PlaceWebSearchOptions {
             enable: Some(true),
             count: Some(3),
@@ -411,6 +415,7 @@ fn full_requests() -> Vec<(&'static str, Value)> {
         include_html: Some(ExtractHtmlOptions {
             kind: Some(ExtractHtmlType::Raw),
         }),
+        include_brand: Some(ExtractBrandOptions::default()),
         ..ExtractParams::new(["https://a.com"])
     };
     let embedding = EmbeddingParams {
@@ -692,6 +697,8 @@ fn enum_values_match_spec() {
         ("VideoSearchRequest", "inputs.type", vec!["text".into()]),
         ("VideoSearchRequest", "time_range", strs(TimeRange::ALL)),
         ("VideoSearchRequest", "safesearch", strs(Safesearch::ALL)),
+        ("PlaceSearchRequest", "places.mode", strs(PlaceMode::ALL)),
+        ("PlaceSearchRequest", "places.sort", strs(PlaceSort::ALL)),
         (
             "DesignSearchRequest",
             "web_search.language",
@@ -1310,6 +1317,7 @@ fn minimal_nested_requests() -> Vec<(&'static str, Value)> {
             v(&ExtractParams {
                 include_links: Some(ExtractLinksOptions::default()),
                 include_html: Some(ExtractHtmlOptions::default()),
+                include_brand: Some(ExtractBrandOptions::default()),
                 ..ExtractParams::new(["https://a.com"])
             }),
         ),
