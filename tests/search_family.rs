@@ -175,6 +175,35 @@ fn request_bodies_match_the_api_reference() {
         }),
         json!({"query": "cafe", "user_location": {"type": "approximate", "city": "Paris"}})
     );
+    for (places, sent) in [
+        (
+            PlaceCardOptions {
+                count: Some(5),
+                ..Default::default()
+            },
+            json!({"count": 5}),
+        ),
+        (
+            PlaceCardOptions {
+                mode: Some(PlaceMode::Lite),
+                ..Default::default()
+            },
+            json!({"mode": "lite"}),
+        ),
+        (
+            PlaceCardOptions {
+                sort: Some(PlaceSort::Distance),
+                ..Default::default()
+            },
+            json!({"sort": "distance"}),
+        ),
+    ] {
+        let p = PlaceSearchParams {
+            places: Some(places),
+            ..PlaceSearchParams::new("cafe")
+        };
+        assert_eq!(body(&p), json!({"query": "cafe", "places": sent}));
+    }
     // user_location as /search, /search-premier, /broad-search (search_options) and /image-search
     // accept it (checked against production on 2026-12-17); same shape as PlaceUserLocation
     let loc = UserLocation {
